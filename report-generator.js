@@ -460,14 +460,16 @@
     }
   }
 
-  async function fetchBiweeklyRanking() {
+  async function fetchDishRanking(period) {
     try {
-      const payload = await supabaseFetch("rpc/get_biweekly_dish_ranking", {
+      const payload = await supabaseFetch("rpc/get_dish_ranking", {
         method: "POST",
-        body: JSON.stringify({})
+        body: JSON.stringify({ p_vote_type: "vote", p_period: period })
       });
       const data = Array.isArray(payload) ? payload[0] || {} : payload || {};
-      const range = biweeklyPeriodRange(new Date(), data.start_date, data.end_date);
+      const range = period === "biweekly"
+        ? biweeklyPeriodRange(new Date(), data.start_date, data.end_date)
+        : null;
       return {
         rows: Array.isArray(data.rankings) ? data.rankings : [],
         range
@@ -513,7 +515,7 @@
     return groupCount(votes.filter((row) => inDateRange(row, range)), dishIdFromRow);
   }
 
-  function buildDishRecords(dishes, votes, comments) {
+  function buildDishRecords(dishes, votes, comments, preferRecordedVotes = false) {
     const voteRowsByDish = groupCount(votes, dishIdFromRow);
     const commentsByDish = new Map();
     const commentsByDishName = new Map();
@@ -559,7 +561,7 @@
           "dining_hall", "dining_hall_name", "dining_hall_code", "food_court", "location", "shop", "tag"
         ], "")),
         imageUrl: normalizeText(firstValue(dish, ["image_url", "imageUrl", "image", "photo_url", "picture_url", "cover_url"], "")),
-        votes: Math.max(embeddedVotes, voteRowsByDish.get(id) || 0),
+        votes: preferRecordedVotes ? (voteRowsByDish.get(id) || 0) : Math.max(embeddedVotes, voteRowsByDish.get(id) || 0),
         likes: Math.max(embeddedLikes, commentLikes),
         reviewLikes: bestComment ? commentLikeCount(bestComment) : 0,
         review: bestComment ? commentText(bestComment) : normalizeText(firstValue(dish, ["top_comment", "review"], ""))
@@ -754,7 +756,9 @@
         imageUrl: image.currentSrc || image.src || "",
         votes,
         likes: structuredCount(card, "like") || parseCountFromText(text, ["点赞数", "点赞", "赞"]),
-        review: normalizeText(reviewNode?.textContent).replace(/^评价[：:]?\s*/, "")
+        review: normalizeText(reviewNode?.textContent)
+          .replace(/^(?:评价|热门评论)[：:]?\s*/, "")
+          .replace(/\s*·\s*\d+赞$/, "")
       });
     });
 
@@ -873,7 +877,7 @@
       const text = normalizeText(node.textContent).replace(/\s+/g, "");
       return text.includes(restaurant);
     });
-    const rankingTitle = headings.find((node) => /菜品排行榜/.test(normalizeText(node.textContent)));
+    const rankingTitle = headings.find((node) => /菜品(?:好吃榜|排行榜)/.test(normalizeText(node.textContent)));
     let container = restaurantRankingContainer(heading, restaurant) || rankingTitle?.closest("[class*='page'], [class*='view'], main") || document;
     let imageNodes = Array.from(container.querySelectorAll("img"));
     if (!imageNodes.length && heading) {
@@ -929,7 +933,7 @@
   }
 
   async function recordsFromRankingPage() {
-    const rankingControl = clickableByText("菜品排行榜");
+    const rankingControl = clickableByText("菜品好吃榜") || clickableByText("菜品排行榜");
     const adminControl = clickableByText("后台管理");
     if (!rankingControl) {
       return splitVisibleRankingCards();
@@ -951,7 +955,7 @@
     const range = monthRange();
     const discussionRange = recentTwoWeekRange();
     const defaultBiweeklyRange = biweeklyPeriodRange();
-    const [dishes, voteResult, commentResult, postResult, replyResult, analyticsResult, monthlyMetrics, biweeklyResult] = await Promise.all([
+    const [dishes, voteResult, commentResult, postResult, replyResult, analyticsResult, monthlyMetrics, rankingResult] = await Promise.all([
       fetchDishes(),
       fetchAllTables(TABLE_CANDIDATES.votes),
       fetchAllTables(TABLE_CANDIDATES.dishComments),
@@ -959,12 +963,15 @@
       fetchFirstNonEmptyTable(TABLE_CANDIDATES.opinionReplies),
       fetchAllTables(TABLE_CANDIDATES.analytics),
       fetchMonthlyMetrics(range),
-      monthly ? fetchBiweeklyRanking() : Promise.resolve(null)
+      fetchDishRanking(monthly ? "biweekly" : "total")
     ]);
 
-    const records = buildDishRecords(mergeRows(dishes), voteResult.rows, commentResult.rows);
-    const biweeklyRange = biweeklyResult?.range || defaultBiweeklyRange;
-    const recentCounts = recentVoteCounts(voteResult.rows, biweeklyRange);
+    const positiveVoteRows = voteResult.rows.filter((row) =>
+      normalizeText(firstValue(row, ["vote_type", "voteType"], "vote")).toLowerCase() !== "dislike"
+    );
+    const records = buildDishRecords(mergeRows(dishes), positiveVoteRows, commentResult.rows, true);
+    const biweeklyRange = rankingResult?.range || defaultBiweeklyRange;
+    const recentCounts = recentVoteCounts(positiveVoteRows, biweeklyRange);
     const rankedTotal = (restaurant) => uniqueRankedDishes(
       records.filter((dish) => dish.restaurant === restaurant && dish.votes > 0),
       10
@@ -976,15 +983,15 @@
         .filter((dish) => dish.votes > 0),
       10
     );
-    const rankedRemoteBiweekly = (restaurant) => uniqueRankedDishes(
-      (biweeklyResult?.rows || [])
+    const rankedRemote = (restaurant) => uniqueRankedDishes(
+      (rankingResult?.rows || [])
         .map(normalizeBiweeklyDish)
         .filter((dish) => dish.restaurant === restaurant && dish.votes > 0),
       10
     );
     const ranked = (restaurant) => {
-      if (!monthly) return rankedTotal(restaurant);
-      return biweeklyResult ? rankedRemoteBiweekly(restaurant) : rankedFallbackBiweekly(restaurant);
+      if (rankingResult) return rankedRemote(restaurant);
+      return monthly ? rankedFallbackBiweekly(restaurant) : rankedTotal(restaurant);
     };
 
     const allCommentRows = uniqueCommentRows([
@@ -1339,7 +1346,7 @@
       <section class="food-report-page">
         <div class="report-top-line"><div class="report-brand">CANTEEN RED LIST</div><div class="report-period">${escapeHtml(periodLabel)}</div></div>
         <div class="report-section-heading">
-          <div><h2>${escapeHtml(restaurant)}红榜</h2><p>菜品排行榜投票数 TOP 10</p></div>
+          <div><h2>${escapeHtml(restaurant)}红榜</h2><p>菜品好吃榜投票数 TOP 10</p></div>
           <div class="report-section-mark">RANK ${chunkStart + 1}-${Math.min(chunkStart + 5, dishes.length || 5)}</div>
         </div>
         <div class="report-dishes">${rows}</div>
@@ -1385,7 +1392,7 @@
   function singleReportPage(data) {
     const availabilityNote = data.monthly && !data.monthlyAvailable
       ? "月度明细表尚未启用，点击数和点赞数将从执行配套 SQL 后开始累计。"
-      : "榜单取自菜品排行榜中对应食堂的投票数排序；评价取菜品评价中点赞数最高的一条。";
+      : "榜单取自菜品好吃榜中对应食堂的投票数排序；评价取菜品评价中点赞数最高的一条。";
     return `
       <section class="food-report-single-page">
         <div class="report-top-line"><div class="report-brand">CANTEEN DATA INSIGHT</div><div class="report-period">${escapeHtml(data.periodLabel)}</div></div>
@@ -2316,7 +2323,7 @@
           !data.hetebao.length ? "303" : "",
           !data.qilifang.length ? "299" : ""
         ].filter(Boolean).join("、");
-        throw new Error(`未读取到${missing}排行榜，请先打开一次“菜品排行榜”页面，确认榜单显示后重试`);
+        throw new Error(`未读取到${missing}好吃榜，请先打开一次“菜品好吃榜”页面，确认榜单显示后重试`);
       }
       await exportPdf(data, progress);
       notify(`${monthly ? "当月" : "总数据"}报告已生成并开始下载`, "success");

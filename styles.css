@@ -233,6 +233,14 @@ input:focus, textarea:focus, select:focus {
 .rank-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 .rank-title h3 { overflow-wrap: anywhere; }
 .rank-main p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+.rank-comment {
+  display: -webkit-box;
+  overflow: hidden;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 .rank-votes { color: var(--accent-dark); font-size: 30px; font-weight: 900; text-align: right; }
 .hot-badge {
   display: inline-flex;
@@ -489,7 +497,8 @@ input:focus, textarea:focus, select:focus {
 .discussion-reply-form .discussion-scope-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .compact-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .compact-actions button { padding: 7px 10px; }
-#rankView { padding-top: 18px; }
+#rankView,
+#dislikeRankView { padding-top: 18px; }
 .ranking-heading {
   align-items: flex-start;
   margin-bottom: 10px;
@@ -511,6 +520,11 @@ input:focus, textarea:focus, select:focus {
 }
 .ranking-column-heading h3 { color: var(--accent-dark); }
 .ranking-column-heading span { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.dislike-ranking-column .ranking-column-heading { background: #f3f0ea; }
+.dislike-ranking-column .ranking-column-heading h3 { color: #625747; }
+.rank-row.rank-dislike.rank-hot { border-color: #c8bca9; }
+.rank-row.rank-dislike .rank-number,
+.rank-row.rank-dislike .rank-votes { color: #625747; }
 .ranking-column .rank-row { grid-template-columns: 44px 76px minmax(0, 1fr) 58px; gap: 9px; padding: 10px; }
 .ranking-column .rank-list { gap: 8px; }
 .ranking-column .rank-row img,
@@ -854,8 +868,10 @@ input:focus, textarea:focus, select:focus {
   .admin-danger-actions { justify-content: stretch; }
   .admin-danger-actions button { flex: 1 1 180px; }
   .ranking-columns { grid-template-columns: 1fr; }
-  #rankView { padding-top: 16px; }
-  #rankView .ranking-heading { align-items: stretch; gap: 14px; margin-bottom: 9px; padding-bottom: 10px; }
+  #rankView,
+  #dislikeRankView { padding-top: 16px; }
+  #rankView .ranking-heading,
+  #dislikeRankView .ranking-heading { align-items: stretch; gap: 14px; margin-bottom: 9px; padding-bottom: 10px; }
   .ranking-summary { justify-items: stretch; width: 100%; }
   .ranking-mode-row { justify-content: flex-start; flex-wrap: wrap; }
   .ranking-mode-switch { flex: 0 0 auto; }

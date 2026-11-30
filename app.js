@@ -17,6 +17,7 @@ const DISCUSSION_COLUMNS = "id,parent_id,content,restaurant_scope,like_count,vis
 const DISCUSSION_LEGACY_COLUMNS = "id,parent_id,content,like_count,visitor_key,created_at,updated_at";
 const DISH_CACHE_MS = 12000;
 const DAILY_VOTE_LIMIT = 15;
+const RANKING_DISPLAY_LIMIT = 50;
 const WEEKLY_COLUMNS = 16;
 const WEEKLY_IMPORT_MAX_BYTES = 20 * 1024 * 1024;
 const WEEKLY_OCR_TIMEOUT_MS = 90000;
@@ -25,11 +26,14 @@ const weekView = document.querySelector("#weekView");
 const voteView = document.querySelector("#voteView");
 const discussionView = document.querySelector("#discussionView");
 const rankView = document.querySelector("#rankView");
+const dislikeRankView = document.querySelector("#dislikeRankView");
 const adminView = document.querySelector("#adminView");
 const adminGrid = document.querySelector("#adminGrid");
 const voteGrid = document.querySelector("#voteGrid");
 const hotbaoRankList = document.querySelector("#hotbaoRankList");
 const qilifangRankList = document.querySelector("#qilifangRankList");
+const hotbaoDislikeRankList = document.querySelector("#hotbaoDislikeRankList");
+const qilifangDislikeRankList = document.querySelector("#qilifangDislikeRankList");
 const discussionList = document.querySelector("#discussionList");
 const discussionMessage = document.querySelector("#discussionMessage");
 const weeklyTable = document.querySelector("#weeklyTable");
@@ -47,6 +51,7 @@ const voterGroupModal = document.querySelector("#voterGroupModal");
 const voterGroupForm = document.querySelector("#voterGroupForm");
 const voterGroupMessage = document.querySelector("#voterGroupMessage");
 const rankMessage = document.querySelector("#rankMessage");
+const dislikeRankMessage = document.querySelector("#dislikeRankMessage");
 const adminAnalyticsMessage = document.querySelector("#adminAnalyticsMessage");
 const imagePreview = document.querySelector("#imagePreview");
 const commentModal = document.querySelector("#commentModal");
@@ -82,6 +87,8 @@ let activeCommentDish = null;
 let currentView = "vote";
 let rankingMode = "biweekly";
 let rankingLoadRunId = 0;
+let dislikeRankingMode = "biweekly";
+let dislikeRankingLoadRunId = 0;
 
 const restaurants = [
   { id: "hotbao", label: "303荷特宝" },
@@ -417,8 +424,8 @@ function friendlyError(error) {
   if (/restaurant_scope|p_restaurant_scope/i.test(message)) {
     return "意见交流餐厅标签还没有升级，请先执行 new/supabase-discussion-tags.sql。";
   }
-  if (/get_biweekly_dish_ranking/i.test(message)) {
-    return "双周排行榜数据库函数还没创建，请先执行 new/supabase-biweekly-ranking.sql。";
+  if (/get_dish_ranking|get_biweekly_dish_ranking/i.test(message)) {
+    return "好吃榜和踩榜数据库函数还没有升级，请重新执行 new/supabase-biweekly-ranking.sql。";
   }
   if (/p_vote_type|vote_type|rate_dish/i.test(message)) {
     return "菜品不满意投票功能还没有升级，请先执行 new/supabase-dish-dislike-update.sql。";
@@ -1139,36 +1146,33 @@ async function loadDiscussion() {
 
 async function loadRankingDishes() {
   const runId = ++rankingLoadRunId;
-  rankMessage.textContent = "正在加载排行榜...";
+  rankMessage.textContent = "正在加载菜品好吃榜...";
   try {
-    if (rankingMode === "biweekly") {
-      const payload = await supabaseFetch("rpc/get_biweekly_dish_ranking", {
-        method: "POST",
-        body: JSON.stringify({})
-      });
-      if (runId !== rankingLoadRunId) return;
-      const data = Array.isArray(payload) ? payload[0] || {} : payload || {};
-      const rankings = Array.isArray(data.rankings) ? data.rankings.map(normalizeDish) : [];
-      const hotbaoDishes = rankings.filter((dish) => dish.restaurantKey === "hotbao");
-      const qilifangDishes = rankings.filter((dish) => dish.restaurantKey === "qilifang");
-      renderRanking(hotbaoRankList, hotbaoDishes, "hotbaoRankCount", "最近两周暂无投票数据。");
-      renderRanking(qilifangRankList, qilifangDishes, "qilifangRankCount", "最近两周暂无投票数据。");
-      updateRankingVoteStats(hotbaoDishes, qilifangDishes, {
-        totalVotes: data.total_votes,
-        hotbaoVotes: data.hotbao_votes,
-        qilifangVotes: data.qilifang_votes
-      });
-      updateRankingPeriod(data.start_date, data.end_date);
-    } else {
-      await loadAllDishes(true);
-      if (runId !== rankingLoadRunId) return;
-      const hotbaoDishes = filterDishes(allDishes, "", "votes", "hotbao");
-      const qilifangDishes = filterDishes(allDishes, "", "votes", "qilifang");
-      renderRanking(hotbaoRankList, hotbaoDishes, "hotbaoRankCount");
-      renderRanking(qilifangRankList, qilifangDishes, "qilifangRankCount");
-      updateRankingVoteStats(hotbaoDishes, qilifangDishes);
-      updateRankingPeriod();
-    }
+    const payload = await supabaseFetch("rpc/get_dish_ranking", {
+      method: "POST",
+      body: JSON.stringify({ p_vote_type: "vote", p_period: rankingMode })
+    });
+    if (runId !== rankingLoadRunId) return;
+    const data = Array.isArray(payload) ? payload[0] || {} : payload || {};
+    await loadAllDishes();
+    const rankings = await attachTopComments(
+      Array.isArray(data.rankings) ? data.rankings.map(normalizeDish) : []
+    );
+    if (runId !== rankingLoadRunId) return;
+    const hotbaoDishes = rankings.filter((dish) => dish.restaurantKey === "hotbao");
+    const qilifangDishes = rankings.filter((dish) => dish.restaurantKey === "qilifang");
+    const hotbaoTotalCount = allDishes.filter((dish) => dish.restaurantKey === "hotbao").length;
+    const qilifangTotalCount = allDishes.filter((dish) => dish.restaurantKey === "qilifang").length;
+    const displayLimit = rankingMode === "biweekly" ? 20 : RANKING_DISPLAY_LIMIT;
+    const emptyText = rankingMode === "biweekly" ? "最近两周暂无好吃票数据。" : "还没有好吃票数据。";
+    renderRanking(hotbaoRankList, hotbaoDishes, "hotbaoRankCount", emptyText, hotbaoTotalCount, displayLimit);
+    renderRanking(qilifangRankList, qilifangDishes, "qilifangRankCount", emptyText, qilifangTotalCount, displayLimit);
+    updateRankingVoteStats([], [], {
+      totalVotes: data.total_votes,
+      hotbaoVotes: data.hotbao_votes,
+      qilifangVotes: data.qilifang_votes
+    });
+    if (rankingMode === "biweekly") updateRankingPeriod(data.start_date, data.end_date);
     rankMessage.textContent = "";
   } catch (error) {
     if (runId !== rankingLoadRunId) return;
@@ -1177,6 +1181,64 @@ async function loadRankingDishes() {
     updateRankingVoteStats([], []);
     updateRankingPeriod();
     rankMessage.textContent = friendlyError(error);
+  }
+}
+
+async function loadDislikeRankingDishes() {
+  const runId = ++dislikeRankingLoadRunId;
+  dislikeRankMessage.textContent = "正在加载菜品踩榜...";
+  try {
+    const payload = await supabaseFetch("rpc/get_dish_ranking", {
+      method: "POST",
+      body: JSON.stringify({ p_vote_type: "dislike", p_period: dislikeRankingMode })
+    });
+    if (runId !== dislikeRankingLoadRunId) return;
+    const data = Array.isArray(payload) ? payload[0] || {} : payload || {};
+    await loadAllDishes();
+    const rankings = await attachTopComments(
+      Array.isArray(data.rankings) ? data.rankings.map(normalizeDish) : []
+    );
+    if (runId !== dislikeRankingLoadRunId) return;
+    const hotbaoDishes = rankings.filter((dish) => dish.restaurantKey === "hotbao");
+    const qilifangDishes = rankings.filter((dish) => dish.restaurantKey === "qilifang");
+    const hotbaoTotalCount = allDishes.filter((dish) => dish.restaurantKey === "hotbao").length;
+    const qilifangTotalCount = allDishes.filter((dish) => dish.restaurantKey === "qilifang").length;
+    const displayLimit = dislikeRankingMode === "biweekly" ? 20 : RANKING_DISPLAY_LIMIT;
+    const emptyText = dislikeRankingMode === "biweekly" ? "最近两周暂无不满意票数据。" : "还没有不满意票数据。";
+    renderRanking(
+      hotbaoDislikeRankList,
+      hotbaoDishes,
+      "hotbaoDislikeRankCount",
+      emptyText,
+      hotbaoTotalCount,
+      displayLimit,
+      "dislike"
+    );
+    renderRanking(
+      qilifangDislikeRankList,
+      qilifangDishes,
+      "qilifangDislikeRankCount",
+      emptyText,
+      qilifangTotalCount,
+      displayLimit,
+      "dislike"
+    );
+    updateDislikeRankingVoteStats({
+      totalVotes: data.total_votes,
+      hotbaoVotes: data.hotbao_votes,
+      qilifangVotes: data.qilifang_votes
+    });
+    if (dislikeRankingMode === "biweekly") {
+      updateRankingPeriod(data.start_date, data.end_date, "dislikeRankingPeriod");
+    }
+    dislikeRankMessage.textContent = "";
+  } catch (error) {
+    if (runId !== dislikeRankingLoadRunId) return;
+    hotbaoDislikeRankList.innerHTML = "";
+    qilifangDislikeRankList.innerHTML = "";
+    updateDislikeRankingVoteStats();
+    updateRankingPeriod("", "", "dislikeRankingPeriod");
+    dislikeRankMessage.textContent = friendlyError(error);
   }
 }
 
@@ -1209,11 +1271,11 @@ function formatShortDate(value) {
   return match ? `${Number(match[2])}月${Number(match[3])}日` : "";
 }
 
-function updateRankingPeriod(startDate = "", endDate = "") {
+function updateRankingPeriod(startDate = "", endDate = "", targetId = "rankingPeriod") {
   const fallback = fallbackBiweeklyPeriod();
   const start = startDate || fallback.startDate;
   const end = endDate || fallback.endDate;
-  document.querySelector("#rankingPeriod").textContent = `双周周期：${formatShortDate(start)} - ${formatShortDate(end)}`;
+  document.querySelector(`#${targetId}`).textContent = `双周周期：${formatShortDate(start)} - ${formatShortDate(end)}`;
 }
 
 function setRankingMode(mode) {
@@ -1228,6 +1290,18 @@ function setRankingMode(mode) {
   loadRankingDishes();
 }
 
+function setDislikeRankingMode(mode) {
+  if (!["biweekly", "total"].includes(mode) || mode === dislikeRankingMode) return;
+  dislikeRankingMode = mode;
+  document.querySelector("#dislikeRankingPeriod").classList.toggle("hidden", mode === "total");
+  document.querySelectorAll("[data-dislike-ranking-mode]").forEach((button) => {
+    const active = button.dataset.dislikeRankingMode === mode;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+  loadDislikeRankingDishes();
+}
+
 function updateRankingVoteStats(hotbaoDishes, qilifangDishes, summary = null) {
   const sumVotes = (dishes) => dishes.reduce((total, dish) => total + Number(dish.voteCount || 0), 0);
   const hotbaoVotes = summary ? Number(summary.hotbaoVotes || 0) : sumVotes(hotbaoDishes);
@@ -1238,22 +1312,40 @@ function updateRankingVoteStats(hotbaoDishes, qilifangDishes, summary = null) {
   document.querySelector("#qilifangRankVotes").textContent = formatCount(qilifangVotes);
 }
 
-function renderRanking(target, dishes, countId, emptyText = "还没有菜品，请先在后台录入。") {
-  document.querySelector(`#${countId}`).textContent = `${dishes.length} 个菜品`;
-  target.innerHTML = dishes.length
-    ? dishes.map((dish, index) => {
+function updateDislikeRankingVoteStats(summary = null) {
+  document.querySelector("#totalDislikeRankVotes").textContent = formatCount(summary?.totalVotes || 0);
+  document.querySelector("#hotbaoDislikeRankVotes").textContent = formatCount(summary?.hotbaoVotes || 0);
+  document.querySelector("#qilifangDislikeRankVotes").textContent = formatCount(summary?.qilifangVotes || 0);
+}
+
+function renderRanking(
+  target,
+  dishes,
+  countId,
+  emptyText = "还没有菜品，请先在后台录入。",
+  totalCount = dishes.length,
+  displayLimit = RANKING_DISPLAY_LIMIT,
+  rankingType = "favorite"
+) {
+  const visibleDishes = dishes.slice(0, displayLimit);
+  document.querySelector(`#${countId}`).textContent = `${totalCount} 个菜品`;
+  target.innerHTML = visibleDishes.length
+    ? visibleDishes.map((dish, index) => {
       const rank = index + 1;
       const isHot = rank <= 5;
+      const topComment = dish.topComment
+        ? `热门评论：${escapeHtml(dish.topComment.content)} · ${Number(dish.topComment.likeCount || 0)}赞`
+        : "暂无评论";
       return `
-        <article class="rank-row ${isHot ? "rank-hot" : ""}">
+        <article class="rank-row ${isHot ? "rank-hot" : ""} ${rankingType === "dislike" ? "rank-dislike" : ""}">
           <div class="rank-number">#${rank}</div>
           ${dish.imageUrl ? `<img src="${escapeHtml(dish.imageUrl)}" alt="${escapeHtml(dish.name)}" />` : `<div class="image-fallback rank-fallback">暂无图片</div>`}
           <div class="rank-main">
             <div class="rank-title">
               <h3>${escapeHtml(dish.name)}</h3>
-              ${isHot ? `<span class="hot-badge">HOT</span><span class="hot-badge hot-cn">热菜</span>` : ""}
+              ${isHot ? `<span class="hot-badge">HOT</span><span class="hot-badge hot-cn">${rankingType === "dislike" ? "热议" : "热菜"}</span>` : ""}
             </div>
-            <p>投票数</p>
+            <p class="rank-comment">${topComment}</p>
           </div>
           <div class="rank-votes">${Number(dish.voteCount || 0)}</div>
         </article>`;
@@ -2008,7 +2100,7 @@ async function deleteDish(id, button) {
     await loadAdminDishes(document.querySelector("#adminSearchInput").value.trim());
     if (currentView === "vote") await loadVoteDishes();
     if (currentView === "rank") await loadRankingDishes();
-    if (currentView === "week") await loadWeeklyMenu();
+    if (currentView === "dislikeRank") await loadDislikeRankingDishes();
     adminMessage.textContent = "菜品已删除。";
   } catch (error) {
     adminMessage.textContent = friendlyError(error);
@@ -2049,8 +2141,6 @@ async function deleteAllDishes() {
     }
     allDishes = [];
     dishCacheTime = Date.now();
-    weeklyMenus = createEmptyWeeklyMenus();
-    createWeeklyForm();
     voteStatus = {
       usedVotes: 0,
       remainingVotes: DAILY_VOTE_LIMIT,
@@ -2062,10 +2152,15 @@ async function deleteAllDishes() {
     voteGrid.innerHTML = "";
     hotbaoRankList.innerHTML = "";
     qilifangRankList.innerHTML = "";
+    hotbaoDislikeRankList.innerHTML = "";
+    qilifangDislikeRankList.innerHTML = "";
     document.querySelector("#voteCount").textContent = "0 个菜品";
     document.querySelector("#hotbaoRankCount").textContent = "0 个菜品";
     document.querySelector("#qilifangRankCount").textContent = "0 个菜品";
+    document.querySelector("#hotbaoDislikeRankCount").textContent = "0 个菜品";
+    document.querySelector("#qilifangDislikeRankCount").textContent = "0 个菜品";
     updateRankingVoteStats([], []);
+    updateDislikeRankingVoteStats();
     adminMessage.textContent = "全部菜品已删除。";
   } catch (error) {
     adminMessage.textContent = friendlyError(error);
@@ -2111,7 +2206,7 @@ async function deduplicateDishes() {
     await loadAdminDishes(document.querySelector("#adminSearchInput").value.trim());
     if (currentView === "vote") await loadVoteDishes();
     if (currentView === "rank") await loadRankingDishes();
-    if (currentView === "week") await loadWeeklyMenu();
+    if (currentView === "dislikeRank") await loadDislikeRankingDishes();
     adminMessage.textContent = deletedCount
       ? `已清除 ${deletedCount} 个重复菜品，已按投票和评论热度保留代表菜品；今后仍可继续上传同名菜品。`
       : "没有发现重复菜品。";
@@ -2189,22 +2284,24 @@ async function uploadBulkDishes(event) {
 }
 
 function showView(view) {
+  if (view === "week") view = "vote";
   currentView = view;
-  weekView.classList.toggle("hidden", view !== "week");
+  weekView.classList.add("hidden");
   voteView.classList.toggle("hidden", view !== "vote");
   discussionView.classList.toggle("hidden", view !== "discussion");
   rankView.classList.toggle("hidden", view !== "rank");
+  dislikeRankView.classList.toggle("hidden", view !== "dislikeRank");
   adminView.classList.toggle("hidden", view !== "admin");
   document.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.view === view));
-  const pageClickPromise = recordPageClick(view);
+  const pageClickPromise = recordPageClick(view === "dislikeRank" ? "rank" : view);
   if (view === "admin") {
     loadAdminDishes(document.querySelector("#adminSearchInput").value.trim());
     if (isAdmin()) pageClickPromise.then(loadAdminAnalytics);
   }
-  if (view === "week") loadWeeklyMenu();
   if (view === "vote") loadVoteDishes();
   if (view === "discussion") loadDiscussion();
   if (view === "rank") loadRankingDishes();
+  if (view === "dislikeRank") loadDislikeRankingDishes();
 }
 
 function bindEvents() {
@@ -2336,6 +2433,9 @@ function bindEvents() {
   document.querySelectorAll("[data-ranking-mode]").forEach((button) => {
     button.addEventListener("click", () => setRankingMode(button.dataset.rankingMode));
   });
+  document.querySelectorAll("[data-dislike-ranking-mode]").forEach((button) => {
+    button.addEventListener("click", () => setDislikeRankingMode(button.dataset.dislikeRankingMode));
+  });
 
   document.querySelector("#openDiscussionComposer").addEventListener("click", () => {
     document.querySelector("#discussionForm").classList.remove("hidden");
@@ -2429,17 +2529,18 @@ async function init() {
   void recordDeviceVisit();
   void recordPageClick(currentView);
   renderBulkUploadPreview();
-  createWeeklyForm();
   updateRankingPeriod();
+  updateRankingPeriod("", "", "dislikeRankingPeriod");
   try {
     await loadAllDishes(true);
-    await Promise.all([loadWeeklyMenu(), loadVoteDishes(), loadRankingDishes(), loadDiscussion()]);
+    await Promise.all([loadVoteDishes(), loadRankingDishes(), loadDiscussion()]);
   } catch (error) {
     adminMessage.textContent = friendlyError(error);
     weeklyMessage.textContent = friendlyError(error);
     voteMessage.textContent = friendlyError(error);
     discussionMessage.textContent = friendlyError(error);
     rankMessage.textContent = friendlyError(error);
+    dislikeRankMessage.textContent = friendlyError(error);
   }
 }
 
