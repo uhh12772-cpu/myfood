@@ -199,6 +199,8 @@ input:focus, textarea:focus, select:focus {
 .vote-body strong { color: var(--accent-dark); font-size: 18px; }
 .vote-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .vote-button { width: fit-content; padding: 8px 14px; }
+.dislike-button { background: #f7e9e5; color: #a33b25; }
+.dislike-button:hover:not(:disabled) { background: #f2d8d0; }
 .rank-list { display: grid; gap: 10px; }
 .rank-row {
   display: grid;
@@ -629,6 +631,8 @@ input:focus, textarea:focus, select:focus {
 .analytics-vote-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .analytics-vote-grid > div { color: var(--muted); font-size: 10px; white-space: nowrap; }
 .analytics-vote-grid strong { margin: 0 3px; color: var(--accent-dark); font-size: 16px; }
+.analytics-dislike-row { border-color: #ead6cf; background: #fffafa; }
+.analytics-dislike-row .analytics-vote-grid strong { color: #a33b25; }
 .analytics-message { margin: 6px 0 0; min-height: 0; font-size: 11px; }
 .sub-heading { margin-top: 58px; margin-bottom: 20px; }
 .upload-form { display: grid; gap: 16px; max-width: 620px; padding: 22px; }

@@ -70,7 +70,12 @@ let weeklyActiveMeal = "breakfast";
 let weeklyImportResult = null;
 let weeklyImportBusy = false;
 let weeklyImportRunId = 0;
-let voteStatus = { usedVotes: 0, remainingVotes: DAILY_VOTE_LIMIT, votedDishIds: new Set() };
+let voteStatus = {
+  usedVotes: 0,
+  remainingVotes: DAILY_VOTE_LIMIT,
+  votedDishIds: new Set(),
+  dislikedDishIds: new Set()
+};
 let voteRestaurant = "hotbao";
 let adminSearchTimer = null;
 let activeCommentDish = null;
@@ -287,7 +292,11 @@ function renderAdminAnalytics(row = {}) {
     g10Votes: row.g10_votes,
     g11Votes: row.g11_votes,
     g12Votes: row.g12_votes,
-    anonymousVotes: row.anonymous_votes
+    anonymousVotes: row.anonymous_votes,
+    g10Dislikes: row.g10_dislikes,
+    g11Dislikes: row.g11_dislikes,
+    g12Dislikes: row.g12_dislikes,
+    anonymousDislikes: row.anonymous_dislikes
   };
   Object.entries(values).forEach(([id, value]) => {
     const target = document.querySelector(`#${id}`);
@@ -307,11 +316,14 @@ async function loadAdminAnalytics() {
     });
     const row = Array.isArray(payload) ? payload[0] : payload;
     renderAdminAnalytics(row || {});
-    const hasVoterGroupStats = ["g10_votes", "g11_votes", "g12_votes", "anonymous_votes"]
+    const hasVoterGroupStats = [
+      "g10_votes", "g11_votes", "g12_votes", "anonymous_votes",
+      "g10_dislikes", "g11_dislikes", "g12_dislikes", "anonymous_dislikes"
+    ]
       .every((key) => Object.prototype.hasOwnProperty.call(row || {}, key));
     adminAnalyticsMessage.textContent = hasVoterGroupStats
       ? "统计数据已更新。"
-      : "投票统计尚未启用，请先执行 new/supabase-voter-group-update.sql。";
+      : "投票或不满意统计尚未启用，请先执行 new/supabase-dish-dislike-update.sql。";
   } catch (error) {
     adminAnalyticsMessage.textContent = friendlyError(error);
   } finally {
@@ -407,6 +419,9 @@ function friendlyError(error) {
   }
   if (/get_biweekly_dish_ranking/i.test(message)) {
     return "双周排行榜数据库函数还没创建，请先执行 new/supabase-biweekly-ranking.sql。";
+  }
+  if (/p_vote_type|vote_type|rate_dish/i.test(message)) {
+    return "菜品不满意投票功能还没有升级，请先执行 new/supabase-dish-dislike-update.sql。";
   }
   if (/p_voter_group|voter_group|vote_dish/i.test(message)) {
     return "投票年级记录功能还没有升级，请先执行 new/supabase-voter-group-update.sql。";
@@ -651,10 +666,12 @@ async function loadAdminDishes(name = "") {
 function normalizeVoteStatus(payload) {
   const row = Array.isArray(payload) ? payload[0] : payload;
   const ids = Array.isArray(row?.voted_dish_ids) ? row.voted_dish_ids : [];
+  const dislikedIds = Array.isArray(row?.disliked_dish_ids) ? row.disliked_dish_ids : [];
   return {
     usedVotes: Number(row?.used_votes || 0),
     remainingVotes: Number(row?.remaining_votes ?? DAILY_VOTE_LIMIT),
-    votedDishIds: new Set(ids.filter(Boolean))
+    votedDishIds: new Set(ids.filter(Boolean)),
+    dislikedDishIds: new Set(dislikedIds.filter(Boolean))
   };
 }
 
@@ -670,7 +687,12 @@ async function loadVoteStatus() {
     });
     voteStatus = normalizeVoteStatus(payload);
   } catch {
-    voteStatus = { usedVotes: 0, remainingVotes: DAILY_VOTE_LIMIT, votedDishIds: new Set() };
+    voteStatus = {
+      usedVotes: 0,
+      remainingVotes: DAILY_VOTE_LIMIT,
+      votedDishIds: new Set(),
+      dislikedDishIds: new Set()
+    };
   }
   updateVoteQuota();
   return voteStatus;
@@ -696,7 +718,9 @@ function renderVoteCards(dishes) {
   voteGrid.innerHTML = dishes.length
     ? dishes.map((dish) => {
       const voted = voteStatus.votedDishIds.has(dish.id);
-      const noQuota = voteStatus.remainingVotes <= 0 && !voted;
+      const disliked = voteStatus.dislikedDishIds.has(dish.id);
+      const alreadyActed = voted || disliked;
+      const noQuota = voteStatus.remainingVotes <= 0 && !alreadyActed;
       return `
       <article class="vote-card">
         <div class="vote-media">
@@ -706,7 +730,8 @@ function renderVoteCards(dishes) {
         <div class="vote-body">
           <h3>${escapeHtml(dish.name)}</h3>
           <div class="vote-actions">
-            <button class="primary vote-button" type="button" data-id="${escapeHtml(dish.id)}" ${voted || noQuota ? "disabled" : ""}>${voted ? "今天已投" : "投票"}</button>
+            <button class="primary vote-button" type="button" data-id="${escapeHtml(dish.id)}" data-vote-type="vote" ${alreadyActed || noQuota ? "disabled" : ""}>${voted ? "今天已投" : "投票"}</button>
+            <button class="secondary vote-button dislike-button" type="button" data-id="${escapeHtml(dish.id)}" data-vote-type="dislike" ${alreadyActed || noQuota ? "disabled" : ""}>${disliked ? "已踩" : "踩它"}</button>
             <button class="secondary comment-button" type="button" data-id="${escapeHtml(dish.id)}" data-name="${escapeHtml(dish.name)}">评论</button>
           </div>
           <p>累计投票数：<strong data-vote-total="${escapeHtml(dish.id)}">${Number(dish.voteCount || 0)}</strong></p>
@@ -724,17 +749,25 @@ function renderVoteCards(dishes) {
           voteMessage.textContent = "完成信息筛查后才能投票。";
           return;
         }
-        const row = await voteDish(button.dataset.id);
+        const row = await voteDish(button.dataset.id, button.dataset.voteType || "vote");
         const total = document.querySelector(`[data-vote-total="${CSS.escape(row.id)}"]`);
         if (total) total.textContent = Number(row.voteCount || 0);
         if (row.alreadyVoted) {
-          voteStatus.votedDishIds.add(row.id);
-          voteMessage.textContent = `你今天已经给「${row.name}」投过票了。`;
+          if (row.voteType === "dislike") voteStatus.dislikedDishIds.add(row.id);
+          else voteStatus.votedDishIds.add(row.id);
+          voteMessage.textContent = row.voteType === "dislike"
+            ? `你今天已经踩过「${row.name}」了。`
+            : `你今天已经给「${row.name}」投过票了。`;
         } else if (row.limitReached) {
           voteMessage.textContent = `今天 15 票已经用完，明天再来投。`;
         } else {
-          voteStatus.votedDishIds.add(row.id);
-          voteMessage.textContent = `已为「${row.name}」投票。今天还剩 ${row.remainingVotes} 票。`;
+          if (row.voteType === "dislike") {
+            voteStatus.dislikedDishIds.add(row.id);
+            voteMessage.textContent = `已踩「${row.name}」。今天还剩 ${row.remainingVotes} 票。`;
+          } else {
+            voteStatus.votedDishIds.add(row.id);
+            voteMessage.textContent = `已为「${row.name}」投票。今天还剩 ${row.remainingVotes} 票。`;
+          }
         }
         voteStatus.usedVotes = row.usedVotes;
         voteStatus.remainingVotes = row.remainingVotes;
@@ -761,13 +794,14 @@ function setVoteRestaurant(restaurantKey) {
   loadVoteDishes();
 }
 
-async function voteDish(id) {
-  const rows = await supabaseFetch("rpc/vote_dish", {
+async function voteDish(id, voteType = "vote") {
+  const rows = await supabaseFetch("rpc/rate_dish", {
     method: "POST",
     body: JSON.stringify({
       p_dish_id: id,
       p_voter_key: getVisitorKey(),
-      p_voter_group: getVoterGroup() || "anonymous"
+      p_voter_group: getVoterGroup() || "anonymous",
+      p_vote_type: voteType
     })
   });
   const row = Array.isArray(rows) ? rows[0] : rows;
@@ -781,7 +815,8 @@ async function voteDish(id) {
     usedVotes: Number(row.used_votes || 0),
     remainingVotes: Number(row.remaining_votes ?? 0),
     alreadyVoted: Boolean(row.already_voted),
-    limitReached: Boolean(row.limit_reached)
+    limitReached: Boolean(row.limit_reached),
+    voteType: row.recorded_vote_type || voteType
   };
 }
 
@@ -2016,7 +2051,12 @@ async function deleteAllDishes() {
     dishCacheTime = Date.now();
     weeklyMenus = createEmptyWeeklyMenus();
     createWeeklyForm();
-    voteStatus = { usedVotes: 0, remainingVotes: DAILY_VOTE_LIMIT, votedDishIds: new Set() };
+    voteStatus = {
+      usedVotes: 0,
+      remainingVotes: DAILY_VOTE_LIMIT,
+      votedDishIds: new Set(),
+      dislikedDishIds: new Set()
+    };
     updateVoteQuota();
     await loadAdminDishes();
     voteGrid.innerHTML = "";

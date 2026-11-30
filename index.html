@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>WLSA 食堂菜品平台</title>
-    <link rel="stylesheet" href="styles.css?v=20261130-2" />
+    <link rel="stylesheet" href="styles.css?v=20261130-3" />
   </head>
   <body>
     <main id="app">
@@ -183,6 +183,15 @@
               <div><span>匿名</span><strong id="anonymousVotes">0</strong>票</div>
             </div>
           </div>
+          <div class="analytics-vote-row analytics-dislike-row">
+            <span class="analytics-vote-title">不满意统计</span>
+            <div class="analytics-vote-grid">
+              <div><span>G10</span><strong id="g10Dislikes">0</strong>票</div>
+              <div><span>G11</span><strong id="g11Dislikes">0</strong>票</div>
+              <div><span>G12</span><strong id="g12Dislikes">0</strong>票</div>
+              <div><span>匿名</span><strong id="anonymousDislikes">0</strong>票</div>
+            </div>
+          </div>
           <div id="adminAnalyticsMessage" class="message analytics-message"></div>
         </section>
         <div class="admin-toolbar">
@@ -341,7 +350,7 @@
 
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-    <script src="app.js?v=20261130-2"></script>
+    <script src="app.js?v=20261130-3"></script>
   <script src="report-generator.js?v=20261106-2"></script>
 </body>
 </html>
