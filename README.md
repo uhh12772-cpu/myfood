@@ -7,12 +7,18 @@
 - `index.html`：网页首页
 - `styles.css`：页面样式
 - `app.js`：直接连接 Supabase 的程序
+- `report-generator.js`：管理员报表生成器。点击“报表生成”或“当月报表”后，按 `WLSA食堂菜品票选结果-2026.10-压缩版-图片修复` 的 16:9 模板生成三页 PDF：303 页面包含红榜和吐槽榜，299 页面包含红榜和吐槽榜，第三页保留食堂意见交流。
+- `report-template/paperclip.png`：报表模板中的回形针装饰资源。
 - `supabase-direct-setup.sql`：Supabase Storage 图片字段和公开权限补充脚本
 - `supabase-feature-update.sql`：投票限制、意见调查和多菜品周菜单的数据库升级脚本
+- `supabase-biweekly-ranking.sql`：按北京时间聚合最近14天投票并返回每家餐厅前20名的数据库函数
 - `supabase-survey-fix.sql`：修复食堂评价提交函数字段名冲突
 - `supabase-restaurant-forum-update.sql`：荷特宝/七立方分类、帖子意见区和管理员删除权限升级脚本
+- `supabase-discussion-tags.sql`：为意见交流帖子和回复增加必选餐厅标签，并把旧帖子补为两家餐厅标签
 - `supabase-admin-delete-fix.sql`：修复管理员删除，并增加管理员清除重复菜品函数
 - `supabase-discussion-update.sql`：评论每日点赞限制和管理员删除意见函数
+- `supabase-dish-comment-admin-delete.sql`：管理员删除菜品投票评论的安全函数，修复直接删除时的权限错误
+- `supabase-analytics-update.sql`：页面点击、访问终端和管理员统计功能
 - `tessdata/chi_sim.traineddata.gz`：随网站部署的简体中文 OCR 模型，避免运行时下载语言包卡住
 - `sync-existing-data.mjs`：把当前本地已有菜品和一周菜单同步到 Supabase
 
@@ -23,9 +29,14 @@
 3. 最后执行 `supabase-restaurant-forum-update.sql`，创建餐厅标签、意见区和新的管理员删除函数。
 4. 如果第 3 个脚本以前已经执行过，再执行更新后的 `supabase-admin-delete-fix.sql`，它会移除旧的同名唯一索引，并更新管理员删除和重复菜品清理函数。
 5. 再执行 `supabase-discussion-update.sql`，启用评论每天一次点赞和管理员删除意见。
-6. 确认 Storage 里存在 `dish-images` bucket，脚本会尝试创建并设置为公开。
-7. 把 `new` 目录里的文件上传到 GitHub 仓库。如果仓库根目录就是这个程序，需要把这些文件放到仓库根目录；如果放在 `/new` 子目录，需要用 `https://你的域名/new/` 访问。
-8. 如果要把本地已有数据补进 Supabase，先运行 `sync-existing-data.mjs`。
+6. 执行 `supabase-analytics-update.sql`，启用页面点击、访问终端和管理员统计。
+7. 执行 `supabase-dish-comment-admin-delete.sql`，启用管理员删除菜品投票评论。
+8. 执行 `supabase-biweekly-ranking.sql`，启用双周排行榜。
+9. 执行 `supabase-discussion-tags.sql`，启用意见交流餐厅标签并补齐旧帖子。
+10. 执行 `supabase-voter-group-update.sql`，为投票记录增加 G10/G11/G12/匿名字段，并补齐旧投票记录。
+11. 确认 Storage 里存在 `dish-images` bucket，脚本会尝试创建并设置为公开。
+12. 把 `new` 目录里的文件上传到 GitHub 仓库。如果仓库根目录就是这个程序，需要把这些文件放到仓库根目录；如果放在 `/new` 子目录，需要用 `https://你的域名/new/` 访问。
+13. 如果要把本地已有数据补进 Supabase，先运行 `sync-existing-data.mjs`。
 
 ## 管理员
 
@@ -41,10 +52,13 @@
 补充说明：
 
 - 每个浏览器会生成一个访客标识，用于限制同一浏览器每天最多 15 票、同一道菜每天 1 票；清除浏览器数据或更换设备会生成新的标识。
-- 菜品和一周菜单按 `hotbao`（荷特宝）与 `qilifang`（七立方）分开存储；投票和排行榜也按餐厅分别显示。升级前已有数据会默认归入荷特宝。
+- 用户第一次投票前需要选择 G10、G11、G12 或匿名；选择保存在浏览器中，并随之后的每一票写入 `dish_vote_records.voter_group`。升级前的历史投票统一标记为匿名。
+- 页面菜单每打开一次会累计到总点击数；移动端和 Web 端访问按每个浏览器会话各记录一次。管理员登录后可以查看总点击数、终端访问数，以及菜品评论和意见交流的总点赞数。
+- 菜品排行榜默认显示最近14个北京时间自然日内的投票，每家餐厅最多显示前20名；切换到“总排行榜”后显示原有累计票数榜单。
+- 菜品和一周菜单按 `hotbao`（303荷特宝）与 `qilifang`（299七立方）分开存储；投票和排行榜也按餐厅分别显示。升级前已有数据会默认归入 303 荷特宝。
 - 菜品允许重复录入，管理员可以按需使用“AI清除重复菜品”。它按食堂分别检查同名菜品，优先保留投票数最高的记录；如果投票数相同，再比较评论点赞总数和评论数量，全部相同则保留较早录入的一条，删除其余菜品及相关投票、评论。清理后不会建立唯一约束，今后仍可继续上传同名菜品；两家不同食堂的同名菜品也会分别处理。
 - 原“今日菜单”页面已移除，菜品投票现在是首页。
-- 原“意见调查”已改成公开意见交流区，任何访问者都可以发帖、点赞和在评论下继续回复。
+- 原“意见调查”已改成公开意见交流区，任何访问者都可以发帖、点赞和在评论下继续回复；发帖和回复必须选择303荷特宝、299七立方或两者皆有，旧帖子统一按两者皆有处理。
 - 删除菜品时会同步清理对应的周菜单记录、投票记录和评论；一键清空会清空全部菜品及相关周菜单。
 - 一周菜单顶部的“AI识别导入”支持 `.xlsx`、`.xls` 和菜单图片。Excel 会按工作表、星期列和早餐/午餐/晚餐识别；图片会先进行中文 OCR，再按文字坐标推断日期和餐次。识别结果会先预览，确认后仍需点击“保存一周菜单”。
 - 上传到 GitHub 时必须同时上传 `tessdata` 目录。图片识别只加载一套本地 `chi_sim` 模型，并设置了 90 秒超时，不再同时下载 `chi_sim+eng` 两套模型。

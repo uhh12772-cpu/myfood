@@ -9,6 +9,7 @@ const CONFIG = {
 
 const ADMIN_STATE_KEY = "dish-menu-supabase-admin-v1";
 const VISITOR_KEY = "dish-menu-visitor-key-v1";
+const VOTER_GROUP_KEY = "dish-menu-voter-group-v1";
 const DEVICE_VISIT_SESSION_KEY = "dish-menu-device-visit-v1";
 const DISH_COLUMNS = "id,name,restaurant_key,image_url,image_path,mime_type,vote_count,created_at,updated_at";
 const COMMENT_COLUMNS = "id,dish_id,content,like_count,created_at,updated_at";
@@ -41,6 +42,10 @@ const adminMessage = document.querySelector("#adminMessage");
 const weeklyMessage = document.querySelector("#weeklyMessage");
 const voteMessage = document.querySelector("#voteMessage");
 const voteQuota = document.querySelector("#voteQuota");
+const voterGroupButton = document.querySelector("#voterGroupButton");
+const voterGroupModal = document.querySelector("#voterGroupModal");
+const voterGroupForm = document.querySelector("#voterGroupForm");
+const voterGroupMessage = document.querySelector("#voterGroupMessage");
 const rankMessage = document.querySelector("#rankMessage");
 const adminAnalyticsMessage = document.querySelector("#adminAnalyticsMessage");
 const imagePreview = document.querySelector("#imagePreview");
@@ -184,6 +189,60 @@ function getVisitorKey() {
   return key;
 }
 
+const voterGroupLabels = {
+  G10: "G10",
+  G11: "G11",
+  G12: "G12",
+  anonymous: "匿名"
+};
+let voterGroupResolver = null;
+
+function getVoterGroup() {
+  const value = localStorage.getItem(VOTER_GROUP_KEY) || "";
+  return Object.prototype.hasOwnProperty.call(voterGroupLabels, value) ? value : "";
+}
+
+function updateVoterGroupButton() {
+  if (!voterGroupButton) return;
+  const value = getVoterGroup();
+  voterGroupButton.textContent = value ? `信息筛查 · ${voterGroupLabels[value]}` : "信息筛查";
+  voterGroupButton.setAttribute("aria-label", value ? `信息筛查，当前选择${voterGroupLabels[value]}` : "信息筛查，尚未选择");
+}
+
+function finishVoterGroupModal(value = "") {
+  voterGroupModal.classList.add("hidden");
+  const resolve = voterGroupResolver;
+  voterGroupResolver = null;
+  resolve?.(value);
+}
+
+function closeVoterGroupModal() {
+  finishVoterGroupModal("");
+}
+
+function openVoterGroupModal(required = false) {
+  voterGroupMessage.textContent = required
+    ? "首次投票前，请先选择一个选项。"
+    : "选择会保存在当前浏览器中，之后可以直接投票。";
+  voterGroupForm.reset();
+  const saved = getVoterGroup();
+  if (saved) {
+    const selected = voterGroupForm.querySelector(`input[name="voterGroup"][value="${saved}"]`);
+    if (selected) selected.checked = true;
+  }
+  voterGroupModal.classList.remove("hidden");
+  const firstOption = voterGroupForm.querySelector("input[name='voterGroup']");
+  setTimeout(() => firstOption?.focus(), 0);
+  return new Promise((resolve) => {
+    voterGroupResolver = resolve;
+  });
+}
+
+async function ensureVoterGroup() {
+  const saved = getVoterGroup();
+  return saved || openVoterGroupModal(true);
+}
+
 function formatCount(value) {
   return Number(value || 0).toLocaleString("zh-CN");
 }
@@ -224,7 +283,11 @@ function renderAdminAnalytics(row = {}) {
     totalPageClicks: row.total_page_clicks,
     mobileVisits: row.mobile_visits,
     webVisits: row.web_visits,
-    totalLikes: row.total_likes
+    totalLikes: row.total_likes,
+    g10Votes: row.g10_votes,
+    g11Votes: row.g11_votes,
+    g12Votes: row.g12_votes,
+    anonymousVotes: row.anonymous_votes
   };
   Object.entries(values).forEach(([id, value]) => {
     const target = document.querySelector(`#${id}`);
@@ -244,7 +307,11 @@ async function loadAdminAnalytics() {
     });
     const row = Array.isArray(payload) ? payload[0] : payload;
     renderAdminAnalytics(row || {});
-    adminAnalyticsMessage.textContent = "统计数据已更新。";
+    const hasVoterGroupStats = ["g10_votes", "g11_votes", "g12_votes", "anonymous_votes"]
+      .every((key) => Object.prototype.hasOwnProperty.call(row || {}, key));
+    adminAnalyticsMessage.textContent = hasVoterGroupStats
+      ? "统计数据已更新。"
+      : "投票统计尚未启用，请先执行 new/supabase-voter-group-update.sql。";
   } catch (error) {
     adminAnalyticsMessage.textContent = friendlyError(error);
   } finally {
@@ -340,6 +407,9 @@ function friendlyError(error) {
   }
   if (/get_biweekly_dish_ranking/i.test(message)) {
     return "双周排行榜数据库函数还没创建，请先执行 new/supabase-biweekly-ranking.sql。";
+  }
+  if (/p_voter_group|voter_group|vote_dish/i.test(message)) {
+    return "投票年级记录功能还没有升级，请先执行 new/supabase-voter-group-update.sql。";
   }
   if (/get_vote_status/i.test(message)) {
     return "Supabase 投票函数还没创建，请先执行 new/supabase-feature-update.sql。";
@@ -649,6 +719,11 @@ function renderVoteCards(dishes) {
     button.addEventListener("click", async () => {
       button.disabled = true;
       try {
+        const voterGroup = await ensureVoterGroup();
+        if (!voterGroup) {
+          voteMessage.textContent = "完成信息筛查后才能投票。";
+          return;
+        }
         const row = await voteDish(button.dataset.id);
         const total = document.querySelector(`[data-vote-total="${CSS.escape(row.id)}"]`);
         if (total) total.textContent = Number(row.voteCount || 0);
@@ -689,7 +764,11 @@ function setVoteRestaurant(restaurantKey) {
 async function voteDish(id) {
   const rows = await supabaseFetch("rpc/vote_dish", {
     method: "POST",
-    body: JSON.stringify({ p_dish_id: id, p_voter_key: getVisitorKey() })
+    body: JSON.stringify({
+      p_dish_id: id,
+      p_voter_key: getVisitorKey(),
+      p_voter_group: getVoterGroup() || "anonymous"
+    })
   });
   const row = Array.isArray(rows) ? rows[0] : rows;
   if (!row) throw new Error("投票失败，请重试。");
@@ -2195,6 +2274,25 @@ function bindEvents() {
   document.querySelectorAll("[data-vote-restaurant]").forEach((button) => {
     button.addEventListener("click", () => setVoteRestaurant(button.dataset.voteRestaurant));
   });
+  voterGroupButton.addEventListener("click", () => {
+    void openVoterGroupModal(false);
+  });
+  document.querySelector("#voterGroupClose").addEventListener("click", closeVoterGroupModal);
+  document.querySelector("#voterGroupCancel").addEventListener("click", closeVoterGroupModal);
+  voterGroupModal.addEventListener("click", (event) => {
+    if (event.target === voterGroupModal) closeVoterGroupModal();
+  });
+  voterGroupForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const selected = voterGroupForm.querySelector("input[name='voterGroup']:checked")?.value || "";
+    if (!selected || !Object.prototype.hasOwnProperty.call(voterGroupLabels, selected)) {
+      voterGroupMessage.textContent = "请选择 G10、G11、G12 或匿名。";
+      return;
+    }
+    localStorage.setItem(VOTER_GROUP_KEY, selected);
+    updateVoterGroupButton();
+    finishVoterGroupModal(selected);
+  });
   document.querySelectorAll("[data-ranking-mode]").forEach((button) => {
     button.addEventListener("click", () => setRankingMode(button.dataset.rankingMode));
   });
@@ -2276,6 +2374,7 @@ function bindEvents() {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       if (!commentModal.classList.contains("hidden")) closeCommentModal();
+      if (!voterGroupModal.classList.contains("hidden")) closeVoterGroupModal();
       if (!adminModal.classList.contains("hidden")) adminModal.classList.add("hidden");
       if (!weeklyImportModal.classList.contains("hidden")) closeWeeklyImportModal();
     }
@@ -2286,6 +2385,7 @@ async function init() {
   weeklyMenus = createEmptyWeeklyMenus();
   bindEvents();
   updateAdminState();
+  updateVoterGroupButton();
   void recordDeviceVisit();
   void recordPageClick(currentView);
   renderBulkUploadPreview();

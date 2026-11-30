@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>WLSA 食堂菜品平台</title>
-    <link rel="stylesheet" href="styles.css?v=20261101-2" />
+    <link rel="stylesheet" href="styles.css?v=20261130-2" />
   </head>
   <body>
     <main id="app">
@@ -68,6 +68,7 @@
           <div class="section-badges">
             <span id="voteCount" class="count-badge">0 个菜品</span>
             <span id="voteQuota" class="count-badge quota-badge">今日剩余 15 票</span>
+            <button id="voterGroupButton" class="secondary voter-group-button" type="button">信息筛查</button>
           </div>
         </div>
         <div class="control-row">
@@ -173,6 +174,15 @@
             <div class="analytics-metric"><span>Web端访问</span><strong id="webVisits">0</strong></div>
             <div class="analytics-metric analytics-total"><span>总点赞数</span><strong id="totalLikes">0</strong></div>
           </div>
+          <div class="analytics-vote-row">
+            <span class="analytics-vote-title">投票统计</span>
+            <div class="analytics-vote-grid">
+              <div><span>G10</span><strong id="g10Votes">0</strong>票</div>
+              <div><span>G11</span><strong id="g11Votes">0</strong>票</div>
+              <div><span>G12</span><strong id="g12Votes">0</strong>票</div>
+              <div><span>匿名</span><strong id="anonymousVotes">0</strong>票</div>
+            </div>
+          </div>
           <div id="adminAnalyticsMessage" class="message analytics-message"></div>
         </section>
         <div class="admin-toolbar">
@@ -259,6 +269,33 @@
       </div>
     </div>
 
+    <div id="voterGroupModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="voterGroupTitle">
+      <div class="modal-panel voter-group-panel">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">VOTER INFO</p>
+            <h2 id="voterGroupTitle">信息筛查</h2>
+          </div>
+          <button id="voterGroupClose" class="ghost modal-close" type="button">关闭</button>
+        </div>
+        <p class="voter-group-hint">首次投票前，请选择你的年级。选择会保存在当前浏览器中，之后投票不再重复询问。</p>
+        <form id="voterGroupForm" class="stack">
+          <fieldset class="voter-group-options">
+            <legend>请选择</legend>
+            <label><input type="radio" name="voterGroup" value="G10" required />G10</label>
+            <label><input type="radio" name="voterGroup" value="G11" />G11</label>
+            <label><input type="radio" name="voterGroup" value="G12" />G12</label>
+            <label><input type="radio" name="voterGroup" value="anonymous" />匿名</label>
+          </fieldset>
+          <div class="form-actions compact-actions">
+            <button class="primary" type="submit">保存选择</button>
+            <button id="voterGroupCancel" class="secondary" type="button">取消</button>
+          </div>
+        </form>
+        <div id="voterGroupMessage" class="message"></div>
+      </div>
+    </div>
+
     <div id="adminModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="adminLoginTitle">
       <div class="modal-panel login-panel">
         <div class="modal-header">
@@ -304,7 +341,7 @@
 
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-    <script src="app.js?v=20261101-2"></script>
+    <script src="app.js?v=20261130-2"></script>
   <script src="report-generator.js?v=20261106-2"></script>
 </body>
 </html>

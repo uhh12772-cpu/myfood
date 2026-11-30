@@ -258,6 +258,7 @@ input:focus, textarea:focus, select:focus {
 }
 .section-badges { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .quota-badge { background: #fff7ed; color: var(--danger); }
+.voter-group-button { padding: 6px 10px; font-size: 13px; white-space: nowrap; }
 .control-row {
   display: flex;
   align-items: center;
@@ -614,6 +615,20 @@ input:focus, textarea:focus, select:focus {
 .analytics-metric strong { color: var(--ink); font-size: 19px; line-height: 1.25; }
 .analytics-total { border-color: rgba(15, 118, 110, .45); background: #edf7f4; }
 .analytics-total strong { color: var(--accent-dark); }
+.analytics-vote-row {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  background: #fbfcfc;
+}
+.analytics-vote-title { color: var(--muted); font-size: 11px; font-weight: 800; }
+.analytics-vote-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.analytics-vote-grid > div { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.analytics-vote-grid strong { margin: 0 3px; color: var(--accent-dark); font-size: 16px; }
 .analytics-message { margin: 6px 0 0; min-height: 0; font-size: 11px; }
 .sub-heading { margin-top: 58px; margin-bottom: 20px; }
 .upload-form { display: grid; gap: 16px; max-width: 620px; padding: 22px; }
@@ -757,6 +772,36 @@ input:focus, textarea:focus, select:focus {
   box-shadow: 0 22px 70px rgba(24, 34, 45, .22);
 }
 .login-panel { width: min(460px, 100%); }
+.voter-group-panel { width: min(480px, 100%); }
+.voter-group-hint { margin: -4px 0 18px; color: var(--muted); font-size: 13px; }
+.voter-group-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.voter-group-options legend { margin-bottom: 2px; color: #45515a; font-size: 13px; font-weight: 700; }
+.voter-group-options label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: #fbfcfc;
+  color: var(--ink);
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 700;
+}
+.voter-group-options label:has(input:checked) {
+  border-color: var(--accent);
+  background: #e9f3f0;
+  color: var(--accent-dark);
+}
+.voter-group-options input { width: auto; margin: 0 6px 0 0; }
 .modal-header {
   display: flex;
   justify-content: space-between;
@@ -797,6 +842,7 @@ input:focus, textarea:focus, select:focus {
 @media (max-width: 720px) {
   .search-row, .section-heading, .admin-status { align-items: stretch; flex-direction: column; }
   .section-badges { justify-content: flex-start; }
+  .voter-group-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .content { width: min(100% - 28px, 1180px); padding-top: 28px; }
   .top-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: visible; }
   .top-actions > button { width: 100%; min-width: 0; padding: 7px 4px; font-size: 12px; }
@@ -815,6 +861,8 @@ input:focus, textarea:focus, select:focus {
   .ranking-statistics span { overflow-wrap: anywhere; }
   .admin-analytics-heading { align-items: center; }
   .analytics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .analytics-vote-row { grid-template-columns: 1fr; align-items: start; }
+  .analytics-vote-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .discussion-children { margin-left: 8px; padding-left: 7px; }
   .discussion-meta { align-items: flex-start; flex-direction: column; }
   .discussion-composer-row { grid-template-columns: 1fr; }
