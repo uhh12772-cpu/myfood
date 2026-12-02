@@ -4,7 +4,7 @@ const CONFIG = {
   anonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZtaW9meHhhbWFpa3lkZXlzbWx5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg3NjU5OTUsImV4cCI6MjEwNDM0MTk5NX0.qPl6aYpQr2-DRph1s1IbClKJQALvwUE3OnkSmJMra10",
   bucket: "dish-images",
   adminUsername: "admin",
-  adminPassword: "admin"
+  adminPassword: "12345679"
 };
 
 const ADMIN_STATE_KEY = "dish-menu-supabase-admin-v1";
@@ -364,6 +364,8 @@ function normalizeDish(row) {
     imagePath,
     mimeType: row.mime_type || "",
     voteCount: Number(row.vote_count || 0),
+    regularVoteCount: Number(row.regular_vote_count || row.regularVoteCount || 0),
+    dislikeVoteCount: Number(row.dislike_vote_count || row.dislikeVoteCount || 0),
     createdAt: row.created_at || new Date().toISOString(),
     updatedAt: row.updated_at || row.created_at || new Date().toISOString(),
     topComment: row.topComment || null
@@ -426,6 +428,9 @@ function friendlyError(error) {
   }
   if (/get_dish_ranking|get_biweekly_dish_ranking/i.test(message)) {
     return "好吃榜和踩榜数据库函数还没有升级，请重新执行 new/supabase-biweekly-ranking.sql。";
+  }
+  if (/get_dish_vote_totals/i.test(message)) {
+    return "菜品累计普通票和不满意票统计还没有升级，请执行 new/supabase-dish-vote-totals.sql。";
   }
   if (/p_vote_type|vote_type|rate_dish/i.test(message)) {
     return "菜品不满意投票功能还没有升级，请先执行 new/supabase-dish-dislike-update.sql。";
@@ -555,6 +560,27 @@ async function attachTopComments(dishes) {
   } catch {
     return dishes;
   }
+}
+
+async function attachDishVoteTotals(dishes) {
+  if (!dishes.length) return dishes;
+  const rows = await supabaseFetch("rpc/get_dish_vote_totals", {
+    method: "POST",
+    body: JSON.stringify({})
+  });
+  const totalsByDish = new Map(
+    (Array.isArray(rows) ? rows : []).map((row) => [
+      row.dish_id,
+      {
+        regularVoteCount: Number(row.regular_vote_count || 0),
+        dislikeVoteCount: Number(row.dislike_vote_count || 0)
+      }
+    ])
+  );
+  return dishes.map((dish) => ({
+    ...dish,
+    ...(totalsByDish.get(dish.id) || { regularVoteCount: 0, dislikeVoteCount: 0 })
+  }));
 }
 
 function renderDishImage(dish) {
@@ -709,7 +735,9 @@ async function loadVoteDishes() {
   voteMessage.textContent = "正在加载菜品...";
   try {
     await loadVoteStatus();
-    const dishes = await attachTopComments(await fetchDishes("", "", voteRestaurant));
+    const dishes = await attachTopComments(
+      await attachDishVoteTotals(await fetchDishes("", "", voteRestaurant))
+    );
     renderVoteCards(dishes);
     voteMessage.textContent = dishes.length
       ? `今天已用 ${voteStatus.usedVotes} 票，每天最多 ${DAILY_VOTE_LIMIT} 票。`
@@ -737,11 +765,16 @@ function renderVoteCards(dishes) {
         <div class="vote-body">
           <h3>${escapeHtml(dish.name)}</h3>
           <div class="vote-actions">
-            <button class="primary vote-button" type="button" data-id="${escapeHtml(dish.id)}" data-vote-type="vote" ${alreadyActed || noQuota ? "disabled" : ""}>${voted ? "今天已投" : "投票"}</button>
-            <button class="secondary vote-button dislike-button" type="button" data-id="${escapeHtml(dish.id)}" data-vote-type="dislike" ${alreadyActed || noQuota ? "disabled" : ""}>${disliked ? "已踩" : "踩它"}</button>
+            <span class="vote-action-pair">
+              <button class="primary vote-button" type="button" data-id="${escapeHtml(dish.id)}" data-vote-type="vote" ${alreadyActed || noQuota ? "disabled" : ""}>${voted ? "今天已投" : "投票"}</button>
+              <span class="vote-action-total" aria-label="累计普通票">总：${Number(dish.regularVoteCount || 0)}</span>
+            </span>
+            <span class="vote-action-pair dislike-action-pair">
+              <button class="secondary vote-button dislike-button" type="button" data-id="${escapeHtml(dish.id)}" data-vote-type="dislike" ${alreadyActed || noQuota ? "disabled" : ""}>${disliked ? "已踩" : "踩它"}</button>
+              <span class="vote-action-total" aria-label="累计不满意票">总：${Number(dish.dislikeVoteCount || 0)}</span>
+            </span>
             <button class="secondary comment-button" type="button" data-id="${escapeHtml(dish.id)}" data-name="${escapeHtml(dish.name)}">评论</button>
           </div>
-          <p>累计投票数：<strong data-vote-total="${escapeHtml(dish.id)}">${Number(dish.voteCount || 0)}</strong></p>
         </div>
       </article>`;
     }).join("")
@@ -757,8 +790,6 @@ function renderVoteCards(dishes) {
           return;
         }
         const row = await voteDish(button.dataset.id, button.dataset.voteType || "vote");
-        const total = document.querySelector(`[data-vote-total="${CSS.escape(row.id)}"]`);
-        if (total) total.textContent = Number(row.voteCount || 0);
         if (row.alreadyVoted) {
           if (row.voteType === "dislike") voteStatus.dislikedDishIds.add(row.id);
           else voteStatus.votedDishIds.add(row.id);
@@ -779,7 +810,9 @@ function renderVoteCards(dishes) {
         voteStatus.usedVotes = row.usedVotes;
         voteStatus.remainingVotes = row.remainingVotes;
         updateVoteQuota();
-        renderVoteCards(await attachTopComments(await fetchDishes("", "", voteRestaurant)));
+        renderVoteCards(await attachTopComments(
+          await attachDishVoteTotals(await fetchDishes("", "", voteRestaurant))
+        ));
       } catch (error) {
         voteMessage.textContent = friendlyError(error);
       } finally {
