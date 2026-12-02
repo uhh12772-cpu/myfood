@@ -432,6 +432,18 @@ function friendlyError(error) {
   if (/get_dish_vote_totals/i.test(message)) {
     return "菜品累计普通票和不满意票统计还没有升级，请执行 new/supabase-dish-vote-totals.sql。";
   }
+  if (/vote request too fast/i.test(message)) {
+    return "操作太快，请至少等待3秒后再投下一票。";
+  }
+  if (/dish vote burst limit reached/i.test(message)) {
+    return "该菜品短时间投票过于集中，系统已暂时拒绝投票，请10分钟后再试。";
+  }
+  if (/dish hourly vote limit reached/i.test(message)) {
+    return "该菜品本小时投票异常集中，系统已暂停接收，请稍后再试。";
+  }
+  if (/dish daily vote limit reached/i.test(message)) {
+    return "该菜品今日投票已达到安全上限，系统已停止接收新票。";
+  }
   if (/p_vote_type|vote_type|rate_dish/i.test(message)) {
     return "菜品不满意投票功能还没有升级，请先执行 new/supabase-dish-dislike-update.sql。";
   }
