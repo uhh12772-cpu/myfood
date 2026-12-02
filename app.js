@@ -408,6 +408,12 @@ function normalizeComment(row) {
 
 function friendlyError(error) {
   const message = String(error?.message || error || "");
+  if (/dish image upload failed|dish image deletion failed|image service is not configured|requested function.*not found|functions\/v1\/dish-images/i.test(message)) {
+    return "菜品图片安全服务不可用，请确认已部署 dish-images Edge Function，并执行 Storage 安全升级 SQL。";
+  }
+  if (/only JPEG, PNG and WebP|no larger than 12 MB/i.test(message)) {
+    return "图片只支持 JPEG、PNG、WebP 格式，且不能超过12MB。";
+  }
   if (/OCR_TIMEOUT/i.test(message)) {
     return "图片识别超过 90 秒，请检查网络后重试，或换用更清晰、尺寸更小的图片。";
   }
@@ -511,15 +517,18 @@ async function supabaseFetch(path, options = {}) {
   return payload;
 }
 
-async function storageFetch(path, options = {}) {
-  const url = `${CONFIG.supabaseUrl}/storage/v1/${path.replace(/^\/+/, "")}`;
+async function dishImageFunctionFetch(options = {}) {
+  const url = `${CONFIG.supabaseUrl}/functions/v1/dish-images`;
   const headers = new Headers(options.headers || {});
   headers.set("apikey", CONFIG.anonKey);
   headers.set("Authorization", `Bearer ${CONFIG.anonKey}`);
+  if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
   const response = await fetch(url, { ...options, headers });
   const payload = await parseResponse(response);
   if (!response.ok) {
-    const message = payload?.message || payload?.error || response.statusText;
+    const message = payload?.message || payload?.error || `图片服务请求失败 (${response.status})`;
     throw new Error(message);
   }
   return payload;
@@ -2067,63 +2076,35 @@ async function compressImageFile(file) {
   };
 }
 
-async function uploadDishImage(blob, mimeType) {
-  const today = new Date().toISOString().slice(0, 10);
-  const imagePath = `dishes/${today}/${createId("dish")}.${extensionForType(mimeType)}`;
-  await storageFetch(`object/${CONFIG.bucket}/${encodeStoragePath(imagePath)}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": mimeType,
-      "x-upsert": "false"
-    },
-    body: blob
-  });
-  return {
-    imagePath,
-    imageUrl: publicImageUrl(imagePath)
-  };
-}
-
-async function removeDishImage(imagePath) {
-  if (!imagePath) return;
-  await storageFetch(`object/${CONFIG.bucket}`, {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prefixes: [imagePath] })
-  });
+async function removeDishImages(imagePaths) {
+  const paths = [...new Set((imagePaths || []).filter(Boolean))];
+  if (!paths.length) return;
+  const batchSize = 500;
+  for (let index = 0; index < paths.length; index += batchSize) {
+    await dishImageFunctionFetch({
+      method: "POST",
+      body: JSON.stringify({
+        action: "delete",
+        imagePaths: paths.slice(index, index + batchSize),
+        adminPassword: getAdminPassword()
+      })
+    });
+  }
 }
 
 async function saveDishRecord(name, blob, mimeType, restaurantKey, options = {}) {
-  const uploaded = await uploadDishImage(blob, mimeType);
-  try {
-    const isAdminSubmission = Boolean(options.admin);
-    const rows = await supabaseFetch(
-      isAdminSubmission ? "rpc/admin_create_dish" : "rpc/create_dish_submission",
-      {
-        method: "POST",
-        body: JSON.stringify(isAdminSubmission
-          ? {
-              p_admin_password: getAdminPassword(),
-              p_name: name.slice(0, 120),
-              p_restaurant_key: restaurantKey,
-              p_image_path: uploaded.imagePath,
-              p_mime_type: mimeType
-            }
-          : {
-              p_submission_password: String(options.submissionPassword || ""),
-              p_visitor_key: getVisitorKey(),
-              p_name: name.slice(0, 120),
-              p_restaurant_key: restaurantKey,
-              p_image_path: uploaded.imagePath,
-              p_mime_type: mimeType
-            })
-      }
-    );
-    return Array.isArray(rows) ? rows.map(normalizeDish) : [];
-  } catch (error) {
-    try { await removeDishImage(uploaded.imagePath); } catch {}
-    throw error;
-  }
+  const formData = new FormData();
+  formData.append("action", "create");
+  formData.append("name", name.slice(0, 120));
+  formData.append("restaurantKey", restaurantKey);
+  formData.append("visitorKey", getVisitorKey());
+  formData.append("submissionPassword", String(options.submissionPassword || ""));
+  formData.append("adminPassword", options.admin ? getAdminPassword() : "");
+  formData.append("isAdmin", options.admin ? "true" : "false");
+  formData.append("file", blob, `dish.${extensionForType(mimeType)}`);
+  const payload = await dishImageFunctionFetch({ method: "POST", body: formData });
+  const rows = Array.isArray(payload?.rows) ? payload.rows : [];
+  return rows.map(normalizeDish);
 }
 
 async function createDish(event) {
@@ -2181,15 +2162,18 @@ async function deleteDish(id, button) {
       method: "POST",
       body: JSON.stringify({ p_dish_id: id, p_admin_password: getAdminPassword() })
     });
+    let imageCleanupFailed = false;
     if (dish.imagePath) {
-      try { await removeDishImage(dish.imagePath); } catch {}
+      try { await removeDishImages([dish.imagePath]); } catch { imageCleanupFailed = true; }
     }
     await loadAllDishes(true);
     await loadAdminDishes(document.querySelector("#adminSearchInput").value.trim());
     if (currentView === "vote") await loadVoteDishes();
     if (currentView === "rank") await loadRankingDishes();
     if (currentView === "dislikeRank") await loadDislikeRankingDishes();
-    adminMessage.textContent = "菜品已删除。";
+    adminMessage.textContent = imageCleanupFailed
+      ? "菜品已删除，但图片清理失败，请检查 dish-images Edge Function。"
+      : "菜品已删除。";
   } catch (error) {
     adminMessage.textContent = friendlyError(error);
   } finally {
@@ -2222,10 +2206,11 @@ async function deleteAllDishes() {
       method: "POST",
       body: JSON.stringify({ p_admin_password: getAdminPassword() })
     });
-    for (const dish of dishes) {
-      if (dish.imagePath) {
-        try { await removeDishImage(dish.imagePath); } catch {}
-      }
+    let imageCleanupFailed = false;
+    try {
+      await removeDishImages(dishes.map((dish) => dish.imagePath));
+    } catch {
+      imageCleanupFailed = true;
     }
     allDishes = [];
     dishCacheTime = Date.now();
@@ -2249,7 +2234,9 @@ async function deleteAllDishes() {
     document.querySelector("#qilifangDislikeRankCount").textContent = "0 个菜品";
     updateRankingVoteStats([], []);
     updateDislikeRankingVoteStats();
-    adminMessage.textContent = "全部菜品已删除。";
+    adminMessage.textContent = imageCleanupFailed
+      ? "全部菜品数据已删除，但部分图片清理失败，请检查 dish-images Edge Function。"
+      : "全部菜品已删除。";
   } catch (error) {
     adminMessage.textContent = friendlyError(error);
   } finally {
@@ -2287,8 +2274,11 @@ async function deduplicateDishes() {
     const row = Array.isArray(payload) ? payload[0] : payload;
     const deletedCount = Number(row?.deleted_count || 0);
     const imagePaths = Array.isArray(row?.deleted_image_paths) ? row.deleted_image_paths : [];
-    for (const imagePath of imagePaths) {
-      try { await removeDishImage(imagePath); } catch {}
+    let imageCleanupFailed = false;
+    try {
+      await removeDishImages(imagePaths);
+    } catch {
+      imageCleanupFailed = true;
     }
     await loadAllDishes(true);
     await loadAdminDishes(document.querySelector("#adminSearchInput").value.trim());
@@ -2296,7 +2286,7 @@ async function deduplicateDishes() {
     if (currentView === "rank") await loadRankingDishes();
     if (currentView === "dislikeRank") await loadDislikeRankingDishes();
     adminMessage.textContent = deletedCount
-      ? `已清除 ${deletedCount} 个重复菜品，已按投票和评论热度保留代表菜品；今后仍可继续上传同名菜品。`
+      ? `已清除 ${deletedCount} 个重复菜品，已按投票和评论热度保留代表菜品${imageCleanupFailed ? "；部分图片清理失败，请检查安全图片服务" : ""}；今后仍可继续上传同名菜品。`
       : "没有发现重复菜品。";
   } catch (error) {
     adminMessage.textContent = friendlyError(error);
