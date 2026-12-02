@@ -198,9 +198,35 @@ input:focus, textarea:focus, select:focus {
 .vote-body p { margin: 0; color: var(--muted); font-size: 13px; }
 .vote-body strong { color: var(--accent-dark); font-size: 18px; }
 .vote-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.vote-action-pair {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: stretch;
+  gap: 4px;
+}
 .vote-button { width: fit-content; padding: 8px 14px; }
+.vote-action-total {
+  display: inline-flex;
+  min-width: 54px;
+  min-height: 39px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8px;
+  border: 1px solid #cddad6;
+  background: #f4f7f6;
+  color: var(--accent-dark);
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .dislike-button { background: #f7e9e5; color: #a33b25; }
 .dislike-button:hover:not(:disabled) { background: #f2d8d0; }
+.dislike-action-pair .vote-action-total {
+  border-color: #ead6cf;
+  background: #fff8f6;
+  color: #8d4b3b;
+}
 .rank-list { display: grid; gap: 10px; }
 .rank-row {
   display: grid;
@@ -897,6 +923,10 @@ input:focus, textarea:focus, select:focus {
   .vote-card { grid-template-columns: 96px 1fr; }
   .vote-media img { width: 96px; height: 96px; }
   .vote-media .image-fallback { width: 96px; height: 96px; }
+  .vote-actions { gap: 7px; }
+  .vote-button { padding: 8px 10px; }
+  .vote-action-total { min-width: 50px; padding: 0 6px; font-size: 11px; }
+  .vote-actions .comment-button { padding: 8px 11px; }
   .rank-row { grid-template-columns: 48px 76px 1fr; gap: 10px; padding: 10px; }
   .rank-row img { width: 76px; height: 62px; }
   .rank-fallback { width: 76px; height: 62px; }
