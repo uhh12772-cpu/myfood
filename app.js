@@ -3,8 +3,7 @@ const CONFIG = {
   restUrl: "https://fmiofxxamaikydeysmly.supabase.co/rest/v1",
   anonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZtaW9meHhhbWFpa3lkZXlzbWx5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg3NjU5OTUsImV4cCI6MjEwNDM0MTk5NX0.qPl6aYpQr2-DRph1s1IbClKJQALvwUE3OnkSmJMra10",
   bucket: "dish-images",
-  adminUsername: "admin",
-  adminPassword: "12345679"
+  adminUsername: "admin"
 };
 
 const ADMIN_STATE_KEY = "dish-menu-supabase-admin-v1";
@@ -68,6 +67,7 @@ let dishLoadPromise = null;
 let selectedDishFile = null;
 let selectedDishBlob = null;
 let selectedDishMimeType = "image/jpeg";
+let adminPasswordSession = "";
 let bulkDishFiles = [];
 let weeklyMenus = {};
 let weeklyRestaurant = "hotbao";
@@ -160,11 +160,16 @@ function normalizeForDishMatch(value) {
 }
 
 function isAdmin() {
-  return sessionStorage.getItem(ADMIN_STATE_KEY) === "yes";
+  return sessionStorage.getItem(ADMIN_STATE_KEY) === "yes" && Boolean(adminPasswordSession);
 }
 
-function setAdmin(value) {
-  if (value) sessionStorage.setItem(ADMIN_STATE_KEY, "yes");
+function getAdminPassword() {
+  return adminPasswordSession;
+}
+
+function setAdmin(value, password = "") {
+  adminPasswordSession = value ? String(password || "") : "";
+  if (value && adminPasswordSession) sessionStorage.setItem(ADMIN_STATE_KEY, "yes");
   else sessionStorage.removeItem(ADMIN_STATE_KEY);
   updateAdminState();
 }
@@ -182,7 +187,7 @@ function updateAdminState() {
     adminLogoutButton.classList.remove("hidden");
   } else {
     adminLoginButton.textContent = "管理员登录";
-    adminStatusText.textContent = "普通用户可以录入和搜索菜品；删除意见、删除菜品、批量上传和一键清空仅限管理员。";
+    adminStatusText.textContent = "普通用户凭录入口令每天最多新增5个菜品；删除、批量上传和一键清空仅限管理员。";
     adminLogoutButton.classList.add("hidden");
   }
 }
@@ -311,17 +316,21 @@ function renderAdminAnalytics(row = {}) {
   });
 }
 
+async function fetchAdminAnalytics(password) {
+  const payload = await supabaseFetch("rpc/get_admin_analytics", {
+    method: "POST",
+    body: JSON.stringify({ p_admin_password: password })
+  });
+  return Array.isArray(payload) ? payload[0] : payload;
+}
+
 async function loadAdminAnalytics() {
   if (!isAdmin()) return;
   const refreshButton = document.querySelector("#refreshAdminAnalytics");
   refreshButton.disabled = true;
   adminAnalyticsMessage.textContent = "正在加载统计...";
   try {
-    const payload = await supabaseFetch("rpc/get_admin_analytics", {
-      method: "POST",
-      body: JSON.stringify({ p_admin_password: CONFIG.adminPassword })
-    });
-    const row = Array.isArray(payload) ? payload[0] : payload;
+    const row = await fetchAdminAnalytics(getAdminPassword());
     renderAdminAnalytics(row || {});
     const hasVoterGroupStats = [
       "g10_votes", "g11_votes", "g12_votes", "anonymous_votes",
@@ -431,6 +440,21 @@ function friendlyError(error) {
   }
   if (/get_dish_vote_totals/i.test(message)) {
     return "菜品累计普通票和不满意票统计还没有升级，请执行 new/supabase-dish-vote-totals.sql。";
+  }
+  if (/dish submission password invalid/i.test(message)) {
+    return "菜品录入口令不正确。";
+  }
+  if (/dish submission daily limit reached/i.test(message)) {
+    return "当前用户今天已经录入5个菜品，请明天再试。";
+  }
+  if (/dish submission burst limit reached/i.test(message)) {
+    return "短时间新增菜品过多，系统已暂停普通用户录入，请稍后再试。";
+  }
+  if (/dish image already used/i.test(message)) {
+    return "这张图片已经绑定到其他菜品，请重新选择图片。";
+  }
+  if (/create_dish_submission|admin_create_dish/i.test(message)) {
+    return "菜品录入安全功能尚未升级，请执行 new/supabase-dish-submission-protection.sql。";
   }
   if (/vote request too fast/i.test(message)) {
     return "操作太快，请至少等待3秒后再投下一票。";
@@ -927,7 +951,7 @@ function renderComments(comments) {
           method: "POST",
           body: JSON.stringify({
             p_comment_id: button.dataset.id,
-            p_admin_password: CONFIG.adminPassword
+            p_admin_password: getAdminPassword()
           })
         });
         const result = Array.isArray(deleted) ? deleted[0] : deleted;
@@ -1149,7 +1173,7 @@ async function deleteDiscussionComment(id, button) {
   try {
     await supabaseFetch("rpc/admin_delete_discussion_comment", {
       method: "POST",
-      body: JSON.stringify({ p_comment_id: id, p_admin_password: CONFIG.adminPassword })
+      body: JSON.stringify({ p_comment_id: id, p_admin_password: getAdminPassword() })
     });
     await loadDiscussion();
     discussionMessage.textContent = "意见及其回复已删除。";
@@ -2069,21 +2093,32 @@ async function removeDishImage(imagePath) {
   });
 }
 
-async function saveDishRecord(name, blob, mimeType, restaurantKey) {
+async function saveDishRecord(name, blob, mimeType, restaurantKey, options = {}) {
   const uploaded = await uploadDishImage(blob, mimeType);
   try {
-    const rows = await supabaseFetch("dishes", {
-      method: "POST",
-      headers: { Prefer: "return=representation" },
-      body: JSON.stringify({
-        name: name.slice(0, 120),
-        restaurant_key: restaurantKey,
-        image_url: uploaded.imageUrl,
-        image_path: uploaded.imagePath,
-        mime_type: mimeType,
-        vote_count: 0
-      })
-    });
+    const isAdminSubmission = Boolean(options.admin);
+    const rows = await supabaseFetch(
+      isAdminSubmission ? "rpc/admin_create_dish" : "rpc/create_dish_submission",
+      {
+        method: "POST",
+        body: JSON.stringify(isAdminSubmission
+          ? {
+              p_admin_password: getAdminPassword(),
+              p_name: name.slice(0, 120),
+              p_restaurant_key: restaurantKey,
+              p_image_path: uploaded.imagePath,
+              p_mime_type: mimeType
+            }
+          : {
+              p_submission_password: String(options.submissionPassword || ""),
+              p_visitor_key: getVisitorKey(),
+              p_name: name.slice(0, 120),
+              p_restaurant_key: restaurantKey,
+              p_image_path: uploaded.imagePath,
+              p_mime_type: mimeType
+            })
+      }
+    );
     return Array.isArray(rows) ? rows.map(normalizeDish) : [];
   } catch (error) {
     try { await removeDishImage(uploaded.imagePath); } catch {}
@@ -2096,14 +2131,22 @@ async function createDish(event) {
   const submitButton = document.querySelector("#dishForm button[type='submit']");
   const name = document.querySelector("#dishName").value.trim().slice(0, 120);
   const restaurantKey = document.querySelector("#dishRestaurant").value;
+  const submissionPassword = document.querySelector("#dishSubmissionPassword").value;
   if (!name || !selectedDishBlob) {
     adminMessage.textContent = "请填写菜名并选择图片。";
+    return;
+  }
+  if (!isAdmin() && !submissionPassword) {
+    adminMessage.textContent = "请输入菜品录入口令。";
     return;
   }
   submitButton.disabled = true;
   adminMessage.textContent = "正在上传图片...";
   try {
-    const created = await saveDishRecord(name, selectedDishBlob, selectedDishMimeType, restaurantKey);
+    const created = await saveDishRecord(name, selectedDishBlob, selectedDishMimeType, restaurantKey, {
+      admin: isAdmin(),
+      submissionPassword
+    });
     allDishes = [...created, ...allDishes];
     dishCacheTime = Date.now();
     adminMessage.textContent = "保存成功。";
@@ -2136,7 +2179,7 @@ async function deleteDish(id, button) {
   try {
     await supabaseFetch("rpc/admin_delete_dish", {
       method: "POST",
-      body: JSON.stringify({ p_dish_id: id, p_admin_password: CONFIG.adminPassword })
+      body: JSON.stringify({ p_dish_id: id, p_admin_password: getAdminPassword() })
     });
     if (dish.imagePath) {
       try { await removeDishImage(dish.imagePath); } catch {}
@@ -2177,7 +2220,7 @@ async function deleteAllDishes() {
   try {
     await supabaseFetch("rpc/admin_clear_all_dishes", {
       method: "POST",
-      body: JSON.stringify({ p_admin_password: CONFIG.adminPassword })
+      body: JSON.stringify({ p_admin_password: getAdminPassword() })
     });
     for (const dish of dishes) {
       if (dish.imagePath) {
@@ -2239,7 +2282,7 @@ async function deduplicateDishes() {
   try {
     const payload = await supabaseFetch("rpc/admin_deduplicate_dishes", {
       method: "POST",
-      body: JSON.stringify({ p_admin_password: CONFIG.adminPassword })
+      body: JSON.stringify({ p_admin_password: getAdminPassword() })
     });
     const row = Array.isArray(payload) ? payload[0] : payload;
     const deletedCount = Number(row?.deleted_count || 0);
@@ -2311,7 +2354,9 @@ async function uploadBulkDishes(event) {
       }
       message.textContent = `正在上传 ${index + 1}/${names.length}：${names[index]}`;
       const compressed = await compressImageFile(file);
-      const rows = await saveDishRecord(names[index], compressed.blob, compressed.mimeType, restaurantKey);
+      const rows = await saveDishRecord(names[index], compressed.blob, compressed.mimeType, restaurantKey, {
+        admin: true
+      });
       created.push(...rows);
     }
     allDishes = [...created, ...allDishes];
@@ -2538,16 +2583,26 @@ function bindEvents() {
     if (event.target === adminModal) adminModal.classList.add("hidden");
   });
 
-  document.querySelector("#adminLoginForm").addEventListener("submit", (event) => {
+  document.querySelector("#adminLoginForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const username = document.querySelector("#adminUsername").value.trim();
     const password = document.querySelector("#adminPassword").value;
-    if (username === CONFIG.adminUsername && password === CONFIG.adminPassword) {
-      setAdmin(true);
+    const button = event.currentTarget.querySelector("button[type='submit']");
+    if (username !== CONFIG.adminUsername || !password) {
+      adminLoginMessage.textContent = "账号或密码不正确。";
+      return;
+    }
+    button.disabled = true;
+    adminLoginMessage.textContent = "正在验证...";
+    try {
+      await fetchAdminAnalytics(password);
+      setAdmin(true, password);
       adminModal.classList.add("hidden");
       showView("admin");
-    } else {
+    } catch {
       adminLoginMessage.textContent = "账号或密码不正确。";
+    } finally {
+      button.disabled = false;
     }
   });
 
@@ -2567,6 +2622,7 @@ function bindEvents() {
 }
 
 async function init() {
+  sessionStorage.removeItem(ADMIN_STATE_KEY);
   weeklyMenus = createEmptyWeeklyMenus();
   bindEvents();
   updateAdminState();

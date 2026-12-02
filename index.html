@@ -191,7 +191,7 @@
           <span id="adminCount" class="count-badge">0 条记录</span>
         </div>
         <div class="admin-status">
-          <span id="adminStatusText">普通用户可以录入和搜索菜品；删除、批量上传和一键清空仅限管理员。</span>
+          <span id="adminStatusText">普通用户凭录入口令每天最多新增5个菜品；删除、批量上传和一键清空仅限管理员。</span>
           <button id="adminLogoutButton" class="secondary hidden" type="button">退出管理员</button>
         </div>
         <section id="adminAnalytics" class="admin-analytics hidden" data-admin-only aria-labelledby="adminAnalyticsTitle">
@@ -261,6 +261,7 @@
             </select>
           </label>
           <label>菜名<input id="dishName" required placeholder="请输入菜名" maxlength="120" /></label>
+          <label>录入口令<input id="dishSubmissionPassword" type="password" autocomplete="off" placeholder="管理员登录后可留空" /></label>
           <label>菜品图片<input id="dishImage" type="file" accept="image/jpeg,image/png,image/webp" required /></label>
           <div id="imagePreview" class="preview empty">选择图片后预览</div>
           <button class="primary" type="submit">保存菜品</button>
@@ -382,7 +383,7 @@
       </div>
     </div>
 
-    <script src="app.js?v=20261202-2"></script>
+    <script src="app.js?v=20261202-3"></script>
   <script src="report-generator.js?v=20261130-2"></script>
 </body>
 </html>
