@@ -3,13 +3,15 @@ const CONFIG = {
   restUrl: "https://fmiofxxamaikydeysmly.supabase.co/rest/v1",
   anonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZtaW9meHhhbWFpa3lkZXlzbWx5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg3NjU5OTUsImV4cCI6MjEwNDM0MTk5NX0.qPl6aYpQr2-DRph1s1IbClKJQALvwUE3OnkSmJMra10",
   bucket: "dish-images",
-  adminUsername: "admin"
+  adminUsername: "admin",
+  turnstileSiteKey: window.CANTEEN_SECURITY_CONFIG?.turnstileSiteKey || ""
 };
 
 const ADMIN_STATE_KEY = "dish-menu-supabase-admin-v1";
 const VISITOR_KEY = "dish-menu-visitor-key-v1";
 const VOTER_GROUP_KEY = "dish-menu-voter-group-v1";
 const DEVICE_VISIT_SESSION_KEY = "dish-menu-device-visit-v1";
+const SECURE_ACTION_SESSION_KEY = "dish-menu-secure-action-session-v1";
 const DISH_COLUMNS = "id,name,restaurant_key,image_url,image_path,mime_type,vote_count,created_at,updated_at";
 const COMMENT_COLUMNS = "id,dish_id,content,like_count,created_at,updated_at";
 const DISCUSSION_COLUMNS = "id,parent_id,content,restaurant_scope,like_count,visitor_key,created_at,updated_at";
@@ -52,6 +54,9 @@ const voterGroupButton = document.querySelector("#voterGroupButton");
 const voterGroupModal = document.querySelector("#voterGroupModal");
 const voterGroupForm = document.querySelector("#voterGroupForm");
 const voterGroupMessage = document.querySelector("#voterGroupMessage");
+const securityCheckModal = document.querySelector("#securityCheckModal");
+const securityCheckMessage = document.querySelector("#securityCheckMessage");
+const turnstileContainer = document.querySelector("#turnstileContainer");
 const rankMessage = document.querySelector("#rankMessage");
 const dislikeRankMessage = document.querySelector("#dislikeRankMessage");
 const adminAnalyticsMessage = document.querySelector("#adminAnalyticsMessage");
@@ -97,6 +102,8 @@ let rankingMode = "biweekly";
 let rankingLoadRunId = 0;
 let dislikeRankingMode = "biweekly";
 let dislikeRankingLoadRunId = 0;
+let turnstileWidgetId = null;
+let pendingSecurityCheck = null;
 
 const restaurants = [
   { id: "hotbao", label: "303荷特宝" },
@@ -470,6 +477,24 @@ function friendlyError(error) {
   if (/create_dish_submission|admin_create_dish/i.test(message)) {
     return "菜品录入安全功能尚未升级，请执行 new/supabase-dish-submission-protection.sql。";
   }
+  if (/secure action service is not configured|Turnstile Site Key/i.test(message)) {
+    return "投票安全服务尚未配置，请先部署 canteen-actions Edge Function 并配置 Turnstile。";
+  }
+  if (/private_(get_vote_status|rate_dish|add_dish_comment|like_dish_comment|add_discussion_comment|like_discussion_comment)|安全服务请求失败 \(404\)/i.test(message)) {
+    return "投票安全数据库函数尚未部署，请先执行 new/supabase-secure-actions.sql。";
+  }
+  if (/human verification|security session/i.test(message)) {
+    return "安全验证未通过或已过期，请重新验证后再试。";
+  }
+  if (/action request too fast/i.test(message)) {
+    return "操作过于频繁，请稍等几秒后再试。";
+  }
+  if (/hourly action limit|daily action limit|network .*limit|target action burst/i.test(message)) {
+    return "当前操作触发了安全频率限制，请稍后再试。";
+  }
+  if (/duplicate comment/i.test(message)) {
+    return "相同评论已提交，请不要重复发布。";
+  }
   if (/vote request too fast/i.test(message)) {
     return "操作太快，请至少等待3秒后再投下一票。";
   }
@@ -523,6 +548,129 @@ async function supabaseFetch(path, options = {}) {
     throw new Error(message);
   }
   return payload;
+}
+
+async function secureActionRequest(body) {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  headers.set("apikey", CONFIG.anonKey);
+  headers.set("Authorization", `Bearer ${CONFIG.anonKey}`);
+  const response = await fetch(`${CONFIG.supabaseUrl}/functions/v1/canteen-actions`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body)
+  });
+  const payload = await parseResponse(response);
+  if (!response.ok) {
+    const error = new Error(payload?.error || payload?.message || `安全服务请求失败 (${response.status})`);
+    error.status = response.status;
+    throw error;
+  }
+  return payload;
+}
+
+function waitForTurnstileApi(timeoutMs = 12000) {
+  return new Promise((resolve, reject) => {
+    const startedAt = Date.now();
+    const check = () => {
+      if (window.turnstile?.render) {
+        resolve(window.turnstile);
+        return;
+      }
+      if (Date.now() - startedAt >= timeoutMs) {
+        reject(new Error("安全验证组件加载失败，请检查网络后重试。"));
+        return;
+      }
+      window.setTimeout(check, 100);
+    };
+    check();
+  });
+}
+
+function finishSecurityCheck(error, token = "") {
+  const pending = pendingSecurityCheck;
+  if (!pending) return;
+  pendingSecurityCheck = null;
+  securityCheckModal.classList.add("hidden");
+  if (error) pending.reject(error);
+  else pending.resolve(token);
+}
+
+async function requestTurnstileToken() {
+  if (!CONFIG.turnstileSiteKey) {
+    throw new Error("Turnstile Site Key is not configured");
+  }
+  if (pendingSecurityCheck) return pendingSecurityCheck.promise;
+
+  let resolveToken;
+  let rejectToken;
+  const promise = new Promise((resolve, reject) => {
+    resolveToken = resolve;
+    rejectToken = reject;
+  });
+  pendingSecurityCheck = { promise, resolve: resolveToken, reject: rejectToken };
+  securityCheckMessage.textContent = "正在加载安全验证...";
+  securityCheckModal.classList.remove("hidden");
+
+  try {
+    const turnstile = await waitForTurnstileApi();
+    const options = {
+      sitekey: CONFIG.turnstileSiteKey,
+      action: "canteen_access",
+      theme: "auto",
+      callback: (token) => finishSecurityCheck(null, token),
+      "error-callback": () => finishSecurityCheck(new Error("human verification failed")),
+      "expired-callback": () => finishSecurityCheck(new Error("human verification expired"))
+    };
+    securityCheckMessage.textContent = "请完成验证后继续。";
+    if (turnstileWidgetId === null) {
+      turnstileWidgetId = turnstile.render(turnstileContainer, options);
+    } else {
+      turnstile.reset(turnstileWidgetId);
+    }
+  } catch (error) {
+    finishSecurityCheck(error);
+  }
+  return promise;
+}
+
+async function createSecureActionSession() {
+  const turnstileToken = await requestTurnstileToken();
+  const response = await secureActionRequest({
+    action: "verify",
+    visitorKey: getVisitorKey(),
+    turnstileToken
+  });
+  const sessionToken = String(response?.data?.sessionToken || "");
+  if (!sessionToken) throw new Error("security session was not issued");
+  sessionStorage.setItem(SECURE_ACTION_SESSION_KEY, sessionToken);
+  return sessionToken;
+}
+
+async function secureActionFetch(action, data = {}, options = {}) {
+  const requireSession = options.requireSession !== false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let sessionToken = "";
+    if (requireSession) {
+      sessionToken = sessionStorage.getItem(SECURE_ACTION_SESSION_KEY) || "";
+      if (!sessionToken) sessionToken = await createSecureActionSession();
+    }
+    try {
+      const response = await secureActionRequest({
+        action,
+        visitorKey: getVisitorKey(),
+        sessionToken,
+        ...data
+      });
+      return response?.data;
+    } catch (error) {
+      if (requireSession && error?.status === 401 && attempt === 0) {
+        sessionStorage.removeItem(SECURE_ACTION_SESSION_KEY);
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error("security verification failed");
 }
 
 async function dishImageFunctionFetch(options = {}) {
@@ -833,10 +981,7 @@ function updateVoteQuota() {
 
 async function loadVoteStatus() {
   try {
-    const payload = await supabaseFetch("rpc/get_vote_status", {
-      method: "POST",
-      body: JSON.stringify({ p_voter_key: getVisitorKey() })
-    });
+    const payload = await secureActionFetch("get_vote_status", {}, { requireSession: false });
     voteStatus = normalizeVoteStatus(payload);
   } catch {
     voteStatus = {
@@ -981,14 +1126,10 @@ function setVoteRestaurant(restaurantKey) {
 }
 
 async function voteDish(id, voteType = "vote") {
-  const rows = await supabaseFetch("rpc/rate_dish", {
-    method: "POST",
-    body: JSON.stringify({
-      p_dish_id: id,
-      p_voter_key: getVisitorKey(),
-      p_voter_group: getVoterGroup() || "anonymous",
-      p_vote_type: voteType
-    })
+  const rows = await secureActionFetch("rate_dish", {
+    dishId: id,
+    voterGroup: getVoterGroup() || "anonymous",
+    voteType
   });
   const row = Array.isArray(rows) ? rows[0] : rows;
   if (!row) throw new Error("投票失败，请重试。");
@@ -1034,18 +1175,18 @@ function renderComments(comments) {
     button.addEventListener("click", async () => {
       button.disabled = true;
       try {
-        const rows = await supabaseFetch("rpc/like_dish_comment", {
-          method: "POST",
-          body: JSON.stringify({ p_comment_id: button.dataset.id })
+        const rows = await secureActionFetch("like_dish_comment", {
+          commentId: button.dataset.id
         });
         const row = Array.isArray(rows) ? rows[0] : rows;
         const total = row ? document.querySelector(`[data-comment-like="${CSS.escape(row.id)}"]`) : null;
         if (total) total.textContent = Number(row.like_count || 0);
-        commentMessage.textContent = "已点赞。";
+        button.classList.add("liked");
+        commentMessage.textContent = row?.already_liked ? "已经赞过这条评论。" : "已点赞。";
       } catch (error) {
         commentMessage.textContent = friendlyError(error);
       } finally {
-        button.disabled = false;
+        if (!button.classList.contains("liked")) button.disabled = false;
       }
     });
   });
@@ -1091,9 +1232,9 @@ async function savePendingComment() {
   if (!activeCommentDish) return;
   const content = commentInput.value.trim();
   if (!content) return;
-  await supabaseFetch("rpc/add_dish_comment", {
-    method: "POST",
-    body: JSON.stringify({ p_dish_id: activeCommentDish.id, p_content: content.slice(0, 500) })
+  await secureActionFetch("add_dish_comment", {
+    dishId: activeCommentDish.id,
+    content: content.slice(0, 500)
   });
   commentInput.value = "";
 }
@@ -1197,12 +1338,8 @@ function renderDiscussionComments(comments) {
     button.addEventListener("click", async () => {
       button.disabled = true;
       try {
-        const rows = await supabaseFetch("rpc/like_discussion_comment", {
-          method: "POST",
-          body: JSON.stringify({
-            p_comment_id: button.dataset.id,
-            p_visitor_key: getVisitorKey()
-          })
+        const rows = await secureActionFetch("like_discussion_comment", {
+          commentId: button.dataset.id
         });
         const row = Array.isArray(rows) ? rows[0] : rows;
         const target = row ? document.querySelector(`[data-discussion-like-count="${CSS.escape(row.id)}"]`) : null;
@@ -1294,14 +1431,10 @@ async function deleteDiscussionComment(id, button) {
 }
 
 async function addDiscussionComment(parentId, content, restaurantScope) {
-  return supabaseFetch("rpc/add_discussion_comment", {
-    method: "POST",
-    body: JSON.stringify({
-      p_parent_id: parentId || null,
-      p_content: content.slice(0, 1000),
-      p_restaurant_scope: normalizeDiscussionScope(restaurantScope),
-      p_visitor_key: getVisitorKey()
-    })
+  return secureActionFetch("add_discussion_comment", {
+    parentId: parentId || null,
+    content: content.slice(0, 1000),
+    restaurantScope: normalizeDiscussionScope(restaurantScope)
   });
 }
 
@@ -2547,6 +2680,9 @@ function bindEvents() {
     updateVoterGroupButton();
     finishVoterGroupModal(selected);
   });
+  document.querySelector("#securityCheckCancel").addEventListener("click", () => {
+    finishSecurityCheck(new Error("security verification cancelled"));
+  });
   document.querySelectorAll("[data-ranking-mode]").forEach((button) => {
     button.addEventListener("click", () => setRankingMode(button.dataset.rankingMode));
   });
@@ -2642,6 +2778,9 @@ function bindEvents() {
     if (event.key === "Escape") {
       if (!commentModal.classList.contains("hidden")) closeCommentModal();
       if (!voterGroupModal.classList.contains("hidden")) closeVoterGroupModal();
+      if (!securityCheckModal.classList.contains("hidden")) {
+        finishSecurityCheck(new Error("security verification cancelled"));
+      }
       if (!adminModal.classList.contains("hidden")) adminModal.classList.add("hidden");
       if (!weeklyImportModal.classList.contains("hidden")) closeWeeklyImportModal();
     }

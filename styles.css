@@ -846,6 +846,13 @@ input:focus, textarea:focus, select:focus {
 }
 .login-panel { width: min(460px, 100%); }
 .voter-group-panel { width: min(480px, 100%); }
+.security-check-panel { width: min(420px, 100%); }
+.turnstile-container {
+  display: grid;
+  min-height: 70px;
+  place-items: center;
+  margin: 6px 0 12px;
+}
 .voter-group-hint { margin: -4px 0 18px; color: var(--muted); font-size: 13px; }
 .voter-group-options {
   display: grid;

@@ -4,7 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>WLSA 食堂菜品平台</title>
-    <link rel="stylesheet" href="styles.css?v=20261202-2" />
+    <link rel="stylesheet" href="styles.css?v=20261203-1" />
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
   </head>
   <body>
     <main id="app">
@@ -341,6 +342,20 @@
       </div>
     </div>
 
+    <div id="securityCheckModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="securityCheckTitle">
+      <div class="modal-panel security-check-panel">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">SECURITY CHECK</p>
+            <h2 id="securityCheckTitle">安全验证</h2>
+          </div>
+          <button id="securityCheckCancel" class="ghost modal-close" type="button">取消</button>
+        </div>
+        <div id="turnstileContainer" class="turnstile-container"></div>
+        <div id="securityCheckMessage" class="message">正在加载安全验证...</div>
+      </div>
+    </div>
+
     <div id="adminModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="adminLoginTitle">
       <div class="modal-panel login-panel">
         <div class="modal-header">
@@ -384,7 +399,8 @@
       </div>
     </div>
 
-    <script src="app.js?v=20261202-5"></script>
+    <script src="security-config.js?v=20261203-1"></script>
+    <script src="app.js?v=20261203-1"></script>
   <script src="report-generator.js?v=20261130-2"></script>
 </body>
 </html>
