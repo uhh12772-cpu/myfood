@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>WLSA 食堂菜品平台</title>
-    <link rel="stylesheet" href="styles.css?v=20261202-1" />
+    <link rel="stylesheet" href="styles.css?v=20261202-2" />
   </head>
   <body>
     <main id="app">
@@ -80,6 +80,7 @@
         </div>
         <div id="voteMessage" class="message"></div>
         <div id="voteGrid" class="vote-grid"></div>
+        <nav id="votePagination" class="pagination hidden" aria-label="菜品投票分页"></nav>
       </section>
 
       <section id="discussionView" class="content hidden">
@@ -191,7 +192,7 @@
           <span id="adminCount" class="count-badge">0 条记录</span>
         </div>
         <div class="admin-status">
-          <span id="adminStatusText">普通用户凭录入口令每天最多新增5个菜品；删除、批量上传和一键清空仅限管理员。</span>
+          <span id="adminStatusText">普通用户凭录入口令每天最多新增5个菜品；单个删除和批量上传仅限管理员。</span>
           <button id="adminLogoutButton" class="secondary hidden" type="button">退出管理员</button>
         </div>
         <section id="adminAnalytics" class="admin-analytics hidden" data-admin-only aria-labelledby="adminAnalyticsTitle">
@@ -241,11 +242,11 @@
           </form>
            <div class="admin-danger-actions">
              <button id="deduplicateDishes" class="secondary hidden" data-admin-only type="button">AI清除重复菜品</button>
-             <button id="deleteAllDishes" class="danger hidden" data-admin-only type="button">一键删除全部菜品</button>
            </div>
         </div>
         <div id="adminMessage" class="message"></div>
         <div id="adminGrid" class="result-grid admin-grid"></div>
+        <nav id="adminPagination" class="pagination hidden" aria-label="后台菜品分页"></nav>
 
         <div class="section-heading sub-heading">
           <div>
@@ -383,7 +384,7 @@
       </div>
     </div>
 
-    <script src="app.js?v=20261202-4"></script>
+    <script src="app.js?v=20261202-5"></script>
   <script src="report-generator.js?v=20261130-2"></script>
 </body>
 </html>

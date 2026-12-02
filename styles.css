@@ -155,6 +155,35 @@ input:focus, textarea:focus, select:focus {
 }
 .card-actions .danger { padding: 7px 10px; font-size: 12px; }
 .card-actions span { color: var(--muted); font-size: 12px; }
+.pagination {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  margin-top: 20px;
+  padding: 10px 12px;
+  background: var(--white);
+  border: 1px solid var(--line);
+}
+.pagination-summary { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.pagination-buttons { display: flex; align-items: center; gap: 4px; }
+.pagination-page {
+  display: inline-grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  background: #fbfcfc;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+}
+.pagination-page:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-dark); }
+.pagination-page.active { border-color: var(--accent); background: var(--accent); color: #fff; }
+.pagination-page:disabled { opacity: .42; cursor: default; }
+.pagination-arrow { font-size: 21px; font-weight: 500; line-height: 1; }
+.pagination-ellipsis { display: inline-grid; width: 24px; height: 34px; place-items: center; color: var(--muted); }
 .admin-toolbar, .upload-form, .admin-status {
   background: var(--white);
   border: 1px solid var(--line);
@@ -891,6 +920,9 @@ input:focus, textarea:focus, select:focus {
   .top-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: visible; }
   .top-actions > button { width: 100%; min-width: 0; padding: 7px 4px; font-size: 12px; }
   .search-form { width: 100%; flex-wrap: wrap; }
+  .pagination { align-items: stretch; flex-direction: column; }
+  .pagination-summary { text-align: center; }
+  .pagination-buttons { justify-content: center; flex-wrap: wrap; }
   .admin-danger-actions { justify-content: stretch; }
   .admin-danger-actions button { flex: 1 1 180px; }
   .ranking-columns { grid-template-columns: 1fr; }

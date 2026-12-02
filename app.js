@@ -16,6 +16,7 @@ const DISCUSSION_COLUMNS = "id,parent_id,content,restaurant_scope,like_count,vis
 const DISCUSSION_LEGACY_COLUMNS = "id,parent_id,content,like_count,visitor_key,created_at,updated_at";
 const DISH_CACHE_MS = 12000;
 const DAILY_VOTE_LIMIT = 15;
+const DISH_LIST_PAGE_SIZE = 20;
 const RANKING_DISPLAY_LIMIT = 50;
 const WEEKLY_COLUMNS = 16;
 const WEEKLY_IMPORT_MAX_BYTES = 20 * 1024 * 1024;
@@ -29,6 +30,8 @@ const dislikeRankView = document.querySelector("#dislikeRankView");
 const adminView = document.querySelector("#adminView");
 const adminGrid = document.querySelector("#adminGrid");
 const voteGrid = document.querySelector("#voteGrid");
+const adminPagination = document.querySelector("#adminPagination");
+const votePagination = document.querySelector("#votePagination");
 const hotbaoRankList = document.querySelector("#hotbaoRankList");
 const qilifangRankList = document.querySelector("#qilifangRankList");
 const hotbaoDislikeRankList = document.querySelector("#hotbaoDislikeRankList");
@@ -82,6 +85,11 @@ let voteStatus = {
   dislikedDishIds: new Set()
 };
 let voteRestaurant = "hotbao";
+let votePage = 1;
+let votePageDishes = [];
+let voteLoadRunId = 0;
+let adminPage = 1;
+let adminPageDishes = [];
 let adminSearchTimer = null;
 let activeCommentDish = null;
 let currentView = "vote";
@@ -187,7 +195,7 @@ function updateAdminState() {
     adminLogoutButton.classList.remove("hidden");
   } else {
     adminLoginButton.textContent = "管理员登录";
-    adminStatusText.textContent = "普通用户凭录入口令每天最多新增5个菜品；删除、批量上传和一键清空仅限管理员。";
+    adminStatusText.textContent = "普通用户凭录入口令每天最多新增5个菜品；单个删除和批量上传仅限管理员。";
     adminLogoutButton.classList.add("hidden");
   }
 }
@@ -658,6 +666,67 @@ function renderCards(target, dishes, emptyText, options = {}) {
   }
 }
 
+function paginationPageItems(currentPage, totalPages) {
+  const visiblePages = new Set([1, totalPages]);
+  for (let page = currentPage - 2; page <= currentPage + 2; page += 1) {
+    if (page >= 1 && page <= totalPages) visiblePages.add(page);
+  }
+  const sortedPages = [...visiblePages].sort((a, b) => a - b);
+  const items = [];
+  sortedPages.forEach((page, index) => {
+    if (index && page - sortedPages[index - 1] > 1) items.push("ellipsis");
+    items.push(page);
+  });
+  return items;
+}
+
+function renderPagination(target, totalItems, currentPage, onPageChange) {
+  const totalPages = Math.max(1, Math.ceil(totalItems / DISH_LIST_PAGE_SIZE));
+  if (totalPages <= 1) {
+    target.innerHTML = "";
+    target.classList.add("hidden");
+    return;
+  }
+
+  const pageButtons = paginationPageItems(currentPage, totalPages).map((item) => item === "ellipsis"
+    ? '<span class="pagination-ellipsis" aria-hidden="true">...</span>'
+    : `<button class="pagination-page${item === currentPage ? " active" : ""}" type="button" data-page="${item}" aria-label="第 ${item} 页" ${item === currentPage ? 'aria-current="page"' : ""}>${item}</button>`
+  ).join("");
+
+  target.classList.remove("hidden");
+  target.innerHTML = `
+    <span class="pagination-summary">第 ${currentPage} / ${totalPages} 页，共 ${totalItems} 条</span>
+    <div class="pagination-buttons">
+      <button class="pagination-page pagination-arrow" type="button" data-page="${currentPage - 1}" aria-label="上一页" title="上一页" ${currentPage <= 1 ? "disabled" : ""}>‹</button>
+      ${pageButtons}
+      <button class="pagination-page pagination-arrow" type="button" data-page="${currentPage + 1}" aria-label="下一页" title="下一页" ${currentPage >= totalPages ? "disabled" : ""}>›</button>
+    </div>`;
+  target.querySelectorAll("button[data-page]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const page = Number(button.dataset.page);
+      if (!Number.isInteger(page) || page < 1 || page > totalPages || page === currentPage) return;
+      onPageChange(page);
+    });
+  });
+}
+
+function renderAdminDishesPage() {
+  const totalPages = Math.max(1, Math.ceil(adminPageDishes.length / DISH_LIST_PAGE_SIZE));
+  adminPage = Math.min(Math.max(1, adminPage), totalPages);
+  const start = (adminPage - 1) * DISH_LIST_PAGE_SIZE;
+  renderCards(
+    adminGrid,
+    adminPageDishes.slice(start, start + DISH_LIST_PAGE_SIZE),
+    "还没有录入菜品。",
+    { deleteButton: isAdmin() }
+  );
+  renderPagination(adminPagination, adminPageDishes.length, adminPage, (page) => {
+    adminPage = page;
+    renderAdminDishesPage();
+    adminGrid.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
+
 function getDishCandidates() {
   const candidates = new Map();
   for (const dish of allDishes.filter((item) => item.restaurantKey === weeklyRestaurant)) {
@@ -726,16 +795,21 @@ async function recognizeImageFileInBrowser(file) {
   }
 }
 
-async function loadAdminDishes(name = "") {
+async function loadAdminDishes(name = "", resetPage = false) {
   adminMessage.textContent = "正在加载菜品...";
   try {
     const restaurantKey = document.querySelector("#adminRestaurantFilter").value;
     const dishes = await fetchDishes(name, "", restaurantKey);
+    adminPageDishes = dishes;
+    if (resetPage) adminPage = 1;
     document.querySelector("#adminCount").textContent = `${dishes.length} 条记录`;
-    renderCards(adminGrid, dishes, "还没有录入菜品。", { deleteButton: isAdmin() });
-    adminMessage.textContent = dishes.length ? "数据已从 Supabase 加载。" : "";
+    renderAdminDishesPage();
+    adminMessage.textContent = dishes.length ? "数据已从数据库加载。" : "";
   } catch (error) {
+    adminPageDishes = [];
     adminGrid.innerHTML = "";
+    adminPagination.innerHTML = "";
+    adminPagination.classList.add("hidden");
     document.querySelector("#adminCount").textContent = "0 条记录";
     adminMessage.textContent = friendlyError(error);
   }
@@ -776,25 +850,50 @@ async function loadVoteStatus() {
   return voteStatus;
 }
 
-async function loadVoteDishes() {
+async function loadVoteDishes(resetPage = false) {
+  const runId = ++voteLoadRunId;
+  const requestedRestaurant = voteRestaurant;
   voteMessage.textContent = "正在加载菜品...";
   try {
     await loadVoteStatus();
     const dishes = await attachTopComments(
-      await attachDishVoteTotals(await fetchDishes("", "", voteRestaurant))
+      await attachDishVoteTotals(await fetchDishes("", "", requestedRestaurant))
     );
-    renderVoteCards(dishes);
+    if (runId !== voteLoadRunId) return;
+    setVoteDishes(dishes, resetPage);
     voteMessage.textContent = dishes.length
       ? `今天已用 ${voteStatus.usedVotes} 票，每天最多 ${DAILY_VOTE_LIMIT} 票。`
-      : `${restaurantLabel(voteRestaurant)}还没有菜品，请先在后台录入。`;
+      : `${restaurantLabel(requestedRestaurant)}还没有菜品，请先在后台录入。`;
   } catch (error) {
+    if (runId !== voteLoadRunId) return;
+    votePageDishes = [];
     voteGrid.innerHTML = "";
+    votePagination.innerHTML = "";
+    votePagination.classList.add("hidden");
     voteMessage.textContent = friendlyError(error);
   }
 }
 
+function setVoteDishes(dishes, resetPage = false) {
+  votePageDishes = dishes;
+  if (resetPage) votePage = 1;
+  renderVoteDishesPage();
+}
+
+function renderVoteDishesPage() {
+  const totalPages = Math.max(1, Math.ceil(votePageDishes.length / DISH_LIST_PAGE_SIZE));
+  votePage = Math.min(Math.max(1, votePage), totalPages);
+  const start = (votePage - 1) * DISH_LIST_PAGE_SIZE;
+  document.querySelector("#voteCount").textContent = `${votePageDishes.length} 个菜品`;
+  renderVoteCards(votePageDishes.slice(start, start + DISH_LIST_PAGE_SIZE));
+  renderPagination(votePagination, votePageDishes.length, votePage, (page) => {
+    votePage = page;
+    renderVoteDishesPage();
+    voteGrid.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
+
 function renderVoteCards(dishes) {
-  document.querySelector("#voteCount").textContent = `${dishes.length} 个菜品`;
   voteGrid.innerHTML = dishes.length
     ? dishes.map((dish) => {
       const voted = voteStatus.votedDishIds.has(dish.id);
@@ -828,6 +927,7 @@ function renderVoteCards(dishes) {
   voteGrid.querySelectorAll(".vote-button").forEach((button) => {
     button.addEventListener("click", async () => {
       button.disabled = true;
+      const actionRestaurant = voteRestaurant;
       try {
         const voterGroup = await ensureVoterGroup();
         if (!voterGroup) {
@@ -855,9 +955,10 @@ function renderVoteCards(dishes) {
         voteStatus.usedVotes = row.usedVotes;
         voteStatus.remainingVotes = row.remainingVotes;
         updateVoteQuota();
-        renderVoteCards(await attachTopComments(
-          await attachDishVoteTotals(await fetchDishes("", "", voteRestaurant))
-        ));
+        const refreshedDishes = await attachTopComments(
+          await attachDishVoteTotals(await fetchDishes("", "", actionRestaurant))
+        );
+        if (voteRestaurant === actionRestaurant) setVoteDishes(refreshedDishes, false);
       } catch (error) {
         voteMessage.textContent = friendlyError(error);
       } finally {
@@ -876,7 +977,7 @@ function setVoteRestaurant(restaurantKey) {
   document.querySelectorAll("[data-vote-restaurant]").forEach((button) => {
     button.classList.toggle("active", button.dataset.voteRestaurant === restaurantKey);
   });
-  loadVoteDishes();
+  loadVoteDishes(true);
 }
 
 async function voteDish(id, voteType = "vote") {
@@ -2138,7 +2239,7 @@ async function createDish(event) {
     imagePreview.className = "preview empty";
     imagePreview.textContent = "选择图片后预览";
     await loadAllDishes(true);
-    await loadAdminDishes(document.querySelector("#adminSearchInput").value.trim());
+    await loadAdminDishes(document.querySelector("#adminSearchInput").value.trim(), true);
     adminMessage.textContent = "保存成功。";
   } catch (error) {
     adminMessage.textContent = friendlyError(error);
@@ -2174,69 +2275,6 @@ async function deleteDish(id, button) {
     adminMessage.textContent = imageCleanupFailed
       ? "菜品已删除，但图片清理失败，请检查 dish-images Edge Function。"
       : "菜品已删除。";
-  } catch (error) {
-    adminMessage.textContent = friendlyError(error);
-  } finally {
-    button.disabled = false;
-  }
-}
-
-async function deleteAllDishes() {
-  if (!isAdmin()) {
-    openAdminModal();
-    return;
-  }
-  const button = document.querySelector("#deleteAllDishes");
-  let dishes = [];
-  try {
-    dishes = await loadAllDishes(true);
-  } catch (error) {
-    adminMessage.textContent = friendlyError(error);
-    return;
-  }
-  if (!dishes.length) {
-    adminMessage.textContent = "当前没有菜品可删除。";
-    return;
-  }
-  if (!window.confirm(`确认删除全部 ${dishes.length} 个菜品吗？这个操作会同时清空相关投票和评论。`)) return;
-  button.disabled = true;
-  adminMessage.textContent = "正在一键删除全部菜品...";
-  try {
-    await supabaseFetch("rpc/admin_clear_all_dishes", {
-      method: "POST",
-      body: JSON.stringify({ p_admin_password: getAdminPassword() })
-    });
-    let imageCleanupFailed = false;
-    try {
-      await removeDishImages(dishes.map((dish) => dish.imagePath));
-    } catch {
-      imageCleanupFailed = true;
-    }
-    allDishes = [];
-    dishCacheTime = Date.now();
-    voteStatus = {
-      usedVotes: 0,
-      remainingVotes: DAILY_VOTE_LIMIT,
-      votedDishIds: new Set(),
-      dislikedDishIds: new Set()
-    };
-    updateVoteQuota();
-    await loadAdminDishes();
-    voteGrid.innerHTML = "";
-    hotbaoRankList.innerHTML = "";
-    qilifangRankList.innerHTML = "";
-    hotbaoDislikeRankList.innerHTML = "";
-    qilifangDislikeRankList.innerHTML = "";
-    document.querySelector("#voteCount").textContent = "0 个菜品";
-    document.querySelector("#hotbaoRankCount").textContent = "0 个菜品";
-    document.querySelector("#qilifangRankCount").textContent = "0 个菜品";
-    document.querySelector("#hotbaoDislikeRankCount").textContent = "0 个菜品";
-    document.querySelector("#qilifangDislikeRankCount").textContent = "0 个菜品";
-    updateRankingVoteStats([], []);
-    updateDislikeRankingVoteStats();
-    adminMessage.textContent = imageCleanupFailed
-      ? "全部菜品数据已删除，但部分图片清理失败，请检查 dish-images Edge Function。"
-      : "全部菜品已删除。";
   } catch (error) {
     adminMessage.textContent = friendlyError(error);
   } finally {
@@ -2281,7 +2319,7 @@ async function deduplicateDishes() {
       imageCleanupFailed = true;
     }
     await loadAllDishes(true);
-    await loadAdminDishes(document.querySelector("#adminSearchInput").value.trim());
+    await loadAdminDishes(document.querySelector("#adminSearchInput").value.trim(), true);
     if (currentView === "vote") await loadVoteDishes();
     if (currentView === "rank") await loadRankingDishes();
     if (currentView === "dislikeRank") await loadDislikeRankingDishes();
@@ -2351,7 +2389,7 @@ async function uploadBulkDishes(event) {
     }
     allDishes = [...created, ...allDishes];
     await loadAllDishes(true);
-    await loadAdminDishes(document.querySelector("#adminSearchInput").value.trim());
+    await loadAdminDishes(document.querySelector("#adminSearchInput").value.trim(), true);
     document.querySelector("#bulkDishForm").reset();
     bulkDishFiles = [];
     renderBulkUploadPreview();
@@ -2391,23 +2429,22 @@ function bindEvents() {
 
   document.querySelector("#adminSearchForm").addEventListener("submit", (event) => {
     event.preventDefault();
-    loadAdminDishes(document.querySelector("#adminSearchInput").value.trim());
+    loadAdminDishes(document.querySelector("#adminSearchInput").value.trim(), true);
   });
 
   document.querySelector("#adminSearchInput").addEventListener("input", (event) => {
     clearTimeout(adminSearchTimer);
-    adminSearchTimer = setTimeout(() => loadAdminDishes(event.target.value.trim()), 220);
+    adminSearchTimer = setTimeout(() => loadAdminDishes(event.target.value.trim(), true), 220);
   });
   document.querySelector("#adminRestaurantFilter").addEventListener("change", () => {
-    loadAdminDishes(document.querySelector("#adminSearchInput").value.trim());
+    loadAdminDishes(document.querySelector("#adminSearchInput").value.trim(), true);
   });
 
   document.querySelector("#clearAdminSearch").addEventListener("click", () => {
     document.querySelector("#adminSearchInput").value = "";
-    loadAdminDishes();
+    loadAdminDishes("", true);
   });
 
-  document.querySelector("#deleteAllDishes").addEventListener("click", deleteAllDishes);
   document.querySelector("#deduplicateDishes").addEventListener("click", deduplicateDishes);
   document.querySelector("#refreshAdminAnalytics").addEventListener("click", loadAdminAnalytics);
 
