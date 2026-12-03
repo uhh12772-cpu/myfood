@@ -94,8 +94,6 @@ let voteRestaurant = "hotbao";
 let votePage = 1;
 let votePageDishes = [];
 let voteLoadRunId = 0;
-let voteSearchQuery = "";
-let voteSearchTimer = null;
 let adminPage = 1;
 let adminPageDishes = [];
 let adminSearchTimer = null;
@@ -816,16 +814,9 @@ async function attachTopComments(dishes) {
       bucket.push(comment);
       grouped.set(comment.dishId, bucket);
     }
-    return dishes.map((dish) => {
-      const comments = grouped.get(dish.id) || [];
-      return {
-        ...dish,
-        topComment: pickTopComment(comments),
-        commentCount: comments.length
-      };
-    });
+    return dishes.map((dish) => ({ ...dish, topComment: pickTopComment(grouped.get(dish.id) || []) }));
   } catch {
-    return dishes.map((dish) => ({ ...dish, commentCount: 0 }));
+    return dishes;
   }
 }
 
@@ -1064,20 +1055,17 @@ async function loadVoteStatus() {
 async function loadVoteDishes(resetPage = false) {
   const runId = ++voteLoadRunId;
   const requestedRestaurant = voteRestaurant;
-  const requestedSearchQuery = voteSearchQuery;
   voteMessage.textContent = "正在加载菜品...";
   try {
     await loadVoteStatus();
     const dishes = await attachTopComments(
-      await attachDishVoteTotals(await fetchDishes(requestedSearchQuery, "", requestedRestaurant))
+      await attachDishVoteTotals(await fetchDishes("", "", requestedRestaurant))
     );
     if (runId !== voteLoadRunId) return;
     setVoteDishes(dishes, resetPage);
     voteMessage.textContent = dishes.length
       ? `今天已用 ${voteStatus.usedVotes} 票，每天最多 ${DAILY_VOTE_LIMIT} 票。`
-      : requestedSearchQuery
-        ? `没有找到包含“${requestedSearchQuery}”的菜品。`
-        : `${restaurantLabel(requestedRestaurant)}还没有菜品，请先在后台录入。`;
+      : `${restaurantLabel(requestedRestaurant)}还没有菜品，请先在后台录入。`;
   } catch (error) {
     if (runId !== voteLoadRunId) return;
     votePageDishes = [];
@@ -1124,17 +1112,14 @@ function renderVoteCards(dishes) {
           <h3>${escapeHtml(dish.name)}</h3>
           <div class="vote-actions">
             <span class="vote-action-pair">
-              <button class="primary vote-button" type="button" data-id="${escapeHtml(dish.id)}" data-vote-type="vote" ${alreadyActed || noQuota ? "disabled" : ""}>${voted ? "已投" : "投票"}</button>
+              <button class="primary vote-button" type="button" data-id="${escapeHtml(dish.id)}" data-vote-type="vote" ${alreadyActed || noQuota ? "disabled" : ""}>${voted ? "今天已投" : "投票"}</button>
               <span class="vote-action-total" aria-label="累计普通票">总：${Number(dish.regularVoteCount || 0)}</span>
             </span>
             <span class="vote-action-pair dislike-action-pair">
               <button class="secondary vote-button dislike-button" type="button" data-id="${escapeHtml(dish.id)}" data-vote-type="dislike" ${alreadyActed || noQuota ? "disabled" : ""}>${disliked ? "已踩" : "踩它"}</button>
               <span class="vote-action-total" aria-label="累计不满意票">总：${Number(dish.dislikeVoteCount || 0)}</span>
             </span>
-            <span class="comment-action-pair">
-              <button class="secondary comment-button" type="button" data-id="${escapeHtml(dish.id)}" data-name="${escapeHtml(dish.name)}">评论</button>
-              <span class="comment-action-total" aria-label="累计评论">总：${Number(dish.commentCount || 0)}</span>
-            </span>
+            <button class="secondary comment-button" type="button" data-id="${escapeHtml(dish.id)}" data-name="${escapeHtml(dish.name)}">评论</button>
           </div>
         </div>
       </article>`;
@@ -1173,7 +1158,7 @@ function renderVoteCards(dishes) {
         voteStatus.remainingVotes = row.remainingVotes;
         updateVoteQuota();
         const refreshedDishes = await attachTopComments(
-          await attachDishVoteTotals(await fetchDishes(voteSearchQuery, "", actionRestaurant))
+          await attachDishVoteTotals(await fetchDishes("", "", actionRestaurant))
         );
         if (voteRestaurant === actionRestaurant) setVoteDishes(refreshedDishes, false);
       } catch (error) {
@@ -2622,22 +2607,6 @@ function showView(view) {
 function bindEvents() {
   document.querySelectorAll(".tab").forEach((tab) => {
     tab.addEventListener("click", () => showView(tab.dataset.view));
-  });
-
-  document.querySelector("#voteSearchForm").addEventListener("submit", (event) => {
-    event.preventDefault();
-    clearTimeout(voteSearchTimer);
-    voteSearchQuery = document.querySelector("#voteSearchInput").value.trim();
-    loadVoteDishes(true);
-  });
-
-  document.querySelector("#voteSearchInput").addEventListener("input", (event) => {
-    clearTimeout(voteSearchTimer);
-    const nextQuery = event.target.value.trim();
-    voteSearchTimer = setTimeout(() => {
-      voteSearchQuery = nextQuery;
-      loadVoteDishes(true);
-    }, 220);
   });
 
   document.querySelector("#adminSearchForm").addEventListener("submit", (event) => {
