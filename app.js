@@ -103,6 +103,7 @@ let rankingLoadRunId = 0;
 let dislikeRankingMode = "biweekly";
 let dislikeRankingLoadRunId = 0;
 let turnstileWidgetId = null;
+let turnstileWidgetAction = "";
 let pendingSecurityCheck = null;
 
 const restaurants = [
@@ -489,6 +490,18 @@ function friendlyError(error) {
   if (/action request too fast/i.test(message)) {
     return "操作过于频繁，请稍等几秒后再试。";
   }
+  if (/dish minute vote limit/i.test(message)) {
+    return "该菜品一分钟内投票过于集中，系统已暂停接收，请稍后再试。";
+  }
+  if (/dish ten minute vote limit|network dish vote limit|network actor rotation limit/i.test(message)) {
+    return "该菜品短时间投票来源异常集中，系统已暂时拒绝新票，请10分钟后再试。";
+  }
+  if (/dish hourly vote limit/i.test(message)) {
+    return "该菜品本小时投票异常集中，系统已暂停接收，请稍后再试。";
+  }
+  if (/dish daily vote limit/i.test(message)) {
+    return "该菜品今日投票已达到安全上限，系统已停止接收新票。";
+  }
   if (/hourly action limit|daily action limit|network .*limit|target action burst/i.test(message)) {
     return "当前操作触发了安全频率限制，请稍后再试。";
   }
@@ -595,7 +608,7 @@ function finishSecurityCheck(error, token = "") {
   else pending.resolve(token);
 }
 
-async function requestTurnstileToken() {
+async function requestTurnstileToken(action = "canteen_access") {
   if (!CONFIG.turnstileSiteKey) {
     throw new Error("Turnstile Site Key is not configured");
   }
@@ -615,15 +628,20 @@ async function requestTurnstileToken() {
     const turnstile = await waitForTurnstileApi();
     const options = {
       sitekey: CONFIG.turnstileSiteKey,
-      action: "canteen_access",
+      action,
       theme: "auto",
       callback: (token) => finishSecurityCheck(null, token),
       "error-callback": () => finishSecurityCheck(new Error("human verification failed")),
       "expired-callback": () => finishSecurityCheck(new Error("human verification expired"))
     };
     securityCheckMessage.textContent = "请完成验证后继续。";
+    if (turnstileWidgetId !== null && turnstileWidgetAction !== action) {
+      turnstile.remove(turnstileWidgetId);
+      turnstileWidgetId = null;
+    }
     if (turnstileWidgetId === null) {
       turnstileWidgetId = turnstile.render(turnstileContainer, options);
+      turnstileWidgetAction = action;
     } else {
       turnstile.reset(turnstileWidgetId);
     }
@@ -634,7 +652,7 @@ async function requestTurnstileToken() {
 }
 
 async function createSecureActionSession() {
-  const turnstileToken = await requestTurnstileToken();
+  const turnstileToken = await requestTurnstileToken("canteen_access");
   const response = await secureActionRequest({
     action: "verify",
     visitorKey: getVisitorKey(),
@@ -1126,11 +1144,13 @@ function setVoteRestaurant(restaurantKey) {
 }
 
 async function voteDish(id, voteType = "vote") {
+  const turnstileToken = await requestTurnstileToken("canteen_vote");
   const rows = await secureActionFetch("rate_dish", {
     dishId: id,
     voterGroup: getVoterGroup() || "anonymous",
-    voteType
-  });
+    voteType,
+    turnstileToken
+  }, { requireSession: false });
   const row = Array.isArray(rows) ? rows[0] : rows;
   if (!row) throw new Error("投票失败，请重试。");
   const dish = allDishes.find((item) => item.id === row.id);
