@@ -12,6 +12,7 @@ const VISITOR_KEY = "dish-menu-visitor-key-v1";
 const VOTER_GROUP_KEY = "dish-menu-voter-group-v1";
 const DEVICE_VISIT_SESSION_KEY = "dish-menu-device-visit-v1";
 const SECURE_ACTION_SESSION_KEY = "dish-menu-secure-action-session-v1";
+const DISH_ADMIN_SESSION_KEY = "dish-menu-admin-write-session-v1";
 const DISH_COLUMNS = "id,name,restaurant_key,image_url,image_path,mime_type,vote_count,created_at,updated_at";
 const COMMENT_COLUMNS = "id,dish_id,content,like_count,created_at,updated_at";
 const DISCUSSION_COLUMNS = "id,parent_id,content,restaurant_scope,like_count,visitor_key,created_at,updated_at";
@@ -186,7 +187,10 @@ function getAdminPassword() {
 function setAdmin(value, password = "") {
   adminPasswordSession = value ? String(password || "") : "";
   if (value && adminPasswordSession) sessionStorage.setItem(ADMIN_STATE_KEY, "yes");
-  else sessionStorage.removeItem(ADMIN_STATE_KEY);
+  else {
+    sessionStorage.removeItem(ADMIN_STATE_KEY);
+    sessionStorage.removeItem(DISH_ADMIN_SESSION_KEY);
+  }
   updateAdminState();
 }
 
@@ -333,11 +337,41 @@ function renderAdminAnalytics(row = {}) {
 }
 
 async function fetchAdminAnalytics(password) {
-  const payload = await supabaseFetch("rpc/get_admin_analytics", {
-    method: "POST",
-    body: JSON.stringify({ p_admin_password: password })
-  });
-  return Array.isArray(payload) ? payload[0] : payload;
+  let adminSessionToken = sessionStorage.getItem(DISH_ADMIN_SESSION_KEY) || "";
+  let payload;
+  if (!adminSessionToken) {
+    const turnstileToken = await requestTurnstileToken("dish_admin");
+    payload = await dishImageFunctionFetch({
+      method: "POST",
+      body: JSON.stringify({
+        action: "adminLogin",
+        visitorKey: getVisitorKey(),
+        adminPassword: password,
+        turnstileToken
+      })
+    });
+    adminSessionToken = String(payload?.adminSessionToken || "");
+    if (!adminSessionToken) throw new Error("administrator session was not issued");
+    sessionStorage.setItem(DISH_ADMIN_SESSION_KEY, adminSessionToken);
+  } else {
+    try {
+      payload = await dishImageFunctionFetch({
+        method: "POST",
+        body: JSON.stringify({
+          action: "adminAnalytics",
+          visitorKey: getVisitorKey(),
+          adminSessionToken,
+          adminPassword: password
+        })
+      });
+    } catch (error) {
+      if (error?.status !== 401) throw error;
+      sessionStorage.removeItem(DISH_ADMIN_SESSION_KEY);
+      return fetchAdminAnalytics(password);
+    }
+  }
+  const rows = Array.isArray(payload?.rows) ? payload.rows : [];
+  return rows[0] || payload?.rows || {};
 }
 
 async function loadAdminAnalytics() {
@@ -471,6 +505,9 @@ function friendlyError(error) {
   }
   if (/dish submission burst limit reached/i.test(message)) {
     return "短时间新增菜品过多，系统已暂停普通用户录入，请稍后再试。";
+  }
+  if (/administrator session/i.test(message)) {
+    return "管理员安全会话已失效，请退出管理员模式后重新登录。";
   }
   if (/dish image already used/i.test(message)) {
     return "这张图片已经绑定到其他菜品，请重新选择图片。";
@@ -703,7 +740,9 @@ async function dishImageFunctionFetch(options = {}) {
   const payload = await parseResponse(response);
   if (!response.ok) {
     const message = payload?.message || payload?.error || `图片服务请求失败 (${response.status})`;
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
   }
   return payload;
 }
@@ -2330,22 +2369,6 @@ async function compressImageFile(file) {
   };
 }
 
-async function removeDishImages(imagePaths) {
-  const paths = [...new Set((imagePaths || []).filter(Boolean))];
-  if (!paths.length) return;
-  const batchSize = 500;
-  for (let index = 0; index < paths.length; index += batchSize) {
-    await dishImageFunctionFetch({
-      method: "POST",
-      body: JSON.stringify({
-        action: "delete",
-        imagePaths: paths.slice(index, index + batchSize),
-        adminPassword: getAdminPassword()
-      })
-    });
-  }
-}
-
 async function saveDishRecord(name, blob, mimeType, restaurantKey, options = {}) {
   const formData = new FormData();
   formData.append("action", "create");
@@ -2355,6 +2378,11 @@ async function saveDishRecord(name, blob, mimeType, restaurantKey, options = {})
   formData.append("submissionPassword", String(options.submissionPassword || ""));
   formData.append("adminPassword", options.admin ? getAdminPassword() : "");
   formData.append("isAdmin", options.admin ? "true" : "false");
+  if (options.admin) {
+    formData.append("adminSessionToken", sessionStorage.getItem(DISH_ADMIN_SESSION_KEY) || "");
+  } else {
+    formData.append("turnstileToken", await requestTurnstileToken("dish_write"));
+  }
   formData.append("file", blob, `dish.${extensionForType(mimeType)}`);
   const payload = await dishImageFunctionFetch({ method: "POST", body: formData });
   const rows = Array.isArray(payload?.rows) ? payload.rows : [];
@@ -2412,14 +2440,17 @@ async function deleteDish(id, button) {
   button.disabled = true;
   adminMessage.textContent = "正在删除菜品...";
   try {
-    await supabaseFetch("rpc/admin_delete_dish", {
+    const payload = await dishImageFunctionFetch({
       method: "POST",
-      body: JSON.stringify({ p_dish_id: id, p_admin_password: getAdminPassword() })
+      body: JSON.stringify({
+        action: "deleteDish",
+        dishId: id,
+        visitorKey: getVisitorKey(),
+        adminSessionToken: sessionStorage.getItem(DISH_ADMIN_SESSION_KEY) || "",
+        adminPassword: getAdminPassword()
+      })
     });
-    let imageCleanupFailed = false;
-    if (dish.imagePath) {
-      try { await removeDishImages([dish.imagePath]); } catch { imageCleanupFailed = true; }
-    }
+    const imageCleanupFailed = payload?.imageCleanupFailed === true;
     await loadAllDishes(true);
     await loadAdminDishes(document.querySelector("#adminSearchInput").value.trim());
     if (currentView === "vote") await loadVoteDishes();
@@ -2458,19 +2489,17 @@ async function deduplicateDishes() {
   button.disabled = true;
   adminMessage.textContent = "正在检查并清除重复菜品...";
   try {
-    const payload = await supabaseFetch("rpc/admin_deduplicate_dishes", {
+    const payload = await dishImageFunctionFetch({
       method: "POST",
-      body: JSON.stringify({ p_admin_password: getAdminPassword() })
+      body: JSON.stringify({
+        action: "deduplicateDishes",
+        visitorKey: getVisitorKey(),
+        adminSessionToken: sessionStorage.getItem(DISH_ADMIN_SESSION_KEY) || "",
+        adminPassword: getAdminPassword()
+      })
     });
-    const row = Array.isArray(payload) ? payload[0] : payload;
-    const deletedCount = Number(row?.deleted_count || 0);
-    const imagePaths = Array.isArray(row?.deleted_image_paths) ? row.deleted_image_paths : [];
-    let imageCleanupFailed = false;
-    try {
-      await removeDishImages(imagePaths);
-    } catch {
-      imageCleanupFailed = true;
-    }
+    const deletedCount = Number(payload?.deleted_count || 0);
+    const imageCleanupFailed = payload?.imageCleanupFailed === true;
     await loadAllDishes(true);
     await loadAdminDishes(document.querySelector("#adminSearchInput").value.trim(), true);
     if (currentView === "vote") await loadVoteDishes();
