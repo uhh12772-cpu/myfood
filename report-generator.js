@@ -460,11 +460,11 @@
     }
   }
 
-  async function fetchDishRanking(period) {
+  async function fetchDishRanking(period, voteType = "vote") {
     try {
       const payload = await supabaseFetch("rpc/get_dish_ranking", {
         method: "POST",
-        body: JSON.stringify({ p_vote_type: "vote", p_period: period })
+        body: JSON.stringify({ p_vote_type: voteType, p_period: period })
       });
       const data = Array.isArray(payload) ? payload[0] || {} : payload || {};
       const range = period === "biweekly"
@@ -585,7 +585,9 @@
       if (!source) return dish;
       return {
         ...dish,
+        imageUrl: dish.imageUrl || source.imageUrl,
         likes: Math.max(dish.likes, source.likes),
+        reviewLikes: Math.max(dish.reviewLikes || 0, source.reviewLikes || 0),
         review: dish.review || source.review
       };
     });
@@ -955,7 +957,8 @@
     const range = monthRange();
     const discussionRange = recentTwoWeekRange();
     const defaultBiweeklyRange = biweeklyPeriodRange();
-    const [dishes, voteResult, commentResult, postResult, replyResult, analyticsResult, monthlyMetrics, rankingResult] = await Promise.all([
+    const rankingPeriod = monthly ? "biweekly" : "total";
+    const [dishes, voteResult, commentResult, postResult, replyResult, analyticsResult, monthlyMetrics, rankingResult, dislikeRankingResult] = await Promise.all([
       fetchDishes(),
       fetchAllTables(TABLE_CANDIDATES.votes),
       fetchAllTables(TABLE_CANDIDATES.dishComments),
@@ -963,35 +966,37 @@
       fetchFirstNonEmptyTable(TABLE_CANDIDATES.opinionReplies),
       fetchAllTables(TABLE_CANDIDATES.analytics),
       fetchMonthlyMetrics(range),
-      fetchDishRanking(monthly ? "biweekly" : "total")
+      fetchDishRanking(rankingPeriod, "vote"),
+      fetchDishRanking(rankingPeriod, "dislike")
     ]);
 
     const positiveVoteRows = voteResult.rows.filter((row) =>
       normalizeText(firstValue(row, ["vote_type", "voteType"], "vote")).toLowerCase() !== "dislike"
     );
-    const records = buildDishRecords(mergeRows(dishes), positiveVoteRows, commentResult.rows, true);
+    const dislikeVoteRows = voteResult.rows.filter((row) =>
+      normalizeText(firstValue(row, ["vote_type", "voteType"], "vote")).toLowerCase() === "dislike"
+    );
+    const mergedDishes = mergeRows(dishes);
+    const records = buildDishRecords(mergedDishes, positiveVoteRows, commentResult.rows, true);
+    const dislikeRecords = buildDishRecords(mergedDishes, dislikeVoteRows, commentResult.rows, true);
     const biweeklyRange = rankingResult?.range || defaultBiweeklyRange;
+    const dislikeBiweeklyRange = dislikeRankingResult?.range || biweeklyRange;
     const recentCounts = recentVoteCounts(positiveVoteRows, biweeklyRange);
-    const rankedTotal = (restaurant) => uniqueRankedDishes(
-      records.filter((dish) => dish.restaurant === restaurant && dish.votes > 0),
-      10
-    );
-    const rankedFallbackBiweekly = (restaurant) => uniqueRankedDishes(
-      records
+    const recentDislikeCounts = recentVoteCounts(dislikeVoteRows, dislikeBiweeklyRange);
+    const ranked = (restaurant, sourceRecords, remoteResult, recentCountMap) => {
+      if (remoteResult) {
+        return uniqueRankedDishes(
+          (remoteResult.rows || [])
+            .map(normalizeBiweeklyDish)
+            .filter((dish) => dish.restaurant === restaurant && dish.votes > 0),
+          10
+        );
+      }
+      const candidates = sourceRecords
         .filter((dish) => dish.restaurant === restaurant)
-        .map((dish) => ({ ...dish, votes: recentCounts.get(dish.id) || 0 }))
-        .filter((dish) => dish.votes > 0),
-      10
-    );
-    const rankedRemote = (restaurant) => uniqueRankedDishes(
-      (rankingResult?.rows || [])
-        .map(normalizeBiweeklyDish)
-        .filter((dish) => dish.restaurant === restaurant && dish.votes > 0),
-      10
-    );
-    const ranked = (restaurant) => {
-      if (rankingResult) return rankedRemote(restaurant);
-      return monthly ? rankedFallbackBiweekly(restaurant) : rankedTotal(restaurant);
+        .map((dish) => monthly ? { ...dish, votes: recentCountMap.get(dish.id) || 0 } : dish)
+        .filter((dish) => dish.votes > 0);
+      return uniqueRankedDishes(candidates, 10);
     };
 
     const allCommentRows = uniqueCommentRows([
@@ -1004,23 +1009,25 @@
     const totalComments = allCommentRows.length;
 
     const hetebao = enrichRankingsWithReviews(
-      ranked("荷特宝").map((dish) => ({ ...dish, restaurant: "荷特宝" })),
+      ranked("荷特宝", records, rankingResult, recentCounts)
+        .map((dish) => ({ ...dish, restaurant: "荷特宝" })),
       records
     );
     const qilifang = enrichRankingsWithReviews(
-      ranked("七立方").map((dish) => ({ ...dish, restaurant: "七立方" })),
+      ranked("七立方", records, rankingResult, recentCounts)
+        .map((dish) => ({ ...dish, restaurant: "七立方" })),
       records
     );
-
-    const commentHighlights = (restaurant) => records
-      .map((dish) => ({ ...dish, review: conciseComplaint(dish.review) }))
-      .filter((dish) => dish.restaurant === restaurant && dish.review)
-      .sort((a, b) => b.reviewLikes - a.reviewLikes || b.likes - a.likes || b.votes - a.votes)
-      .filter((dish, index, list) => {
-        const key = dish.name.replace(/\s+/g, "").toLocaleLowerCase("zh-CN");
-        return list.findIndex((item) => item.name.replace(/\s+/g, "").toLocaleLowerCase("zh-CN") === key) === index;
-      })
-      .slice(0, 8);
+    const hotbaoDislikes = enrichRankingsWithReviews(
+      ranked("荷特宝", dislikeRecords, dislikeRankingResult, recentDislikeCounts)
+        .map((dish) => ({ ...dish, restaurant: "荷特宝" })),
+      dislikeRecords
+    );
+    const qilifangDislikes = enrichRankingsWithReviews(
+      ranked("七立方", dislikeRecords, dislikeRankingResult, recentDislikeCounts)
+        .map((dish) => ({ ...dish, restaurant: "七立方" })),
+      dislikeRecords
+    );
 
     const discussionPosts = uniqueCommentRows([...postResult.rows, ...replyResult.rows])
       .filter(isTopLevelPost)
@@ -1043,8 +1050,9 @@
       monthlyAvailable: monthlyMetrics.available,
       hetebao,
       qilifang,
-      hotbaoComments: commentHighlights("荷特宝"),
-      qilifangComments: commentHighlights("七立方"),
+      hotbaoDislikes,
+      qilifangDislikes,
+      dislikeRankingPeriodLabel: monthly ? `双周周期：${dislikeBiweeklyRange.label}` : "累计总踩榜",
       discussionPeriodLabel: monthly ? discussionRange.label : "全部意见",
       discussionPosts
     };
@@ -1673,16 +1681,16 @@
         position: absolute;
         top: 55px;
         right: 16px;
-        bottom: 0;
+        bottom: 28px;
         left: 17px;
-        padding: 24px 8px 12px;
+        padding: 18px 8px 8px;
         box-sizing: border-box;
         background: #edf4f2;
       }
       .template-forum-post {
-        min-height: 50px;
-        margin-bottom: 8px;
-        padding: 9px 14px 7px;
+        min-height: 46px;
+        margin-bottom: 6px;
+        padding: 7px 14px 6px;
         box-sizing: border-box;
         border: 1px solid #dfe7e5;
         background: #fff;
@@ -1747,7 +1755,7 @@
         bottom: 31px;
         left: 25px;
         display: grid;
-        grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
         gap: 22px;
       }
       .template-restaurant-panel {
@@ -1785,9 +1793,9 @@
         grid-template-rows: repeat(10, 1fr);
         height: 548px;
       }
-      .template-restaurant-comment-list {
+      .template-restaurant-dislike-list {
         display: grid;
-        grid-template-rows: repeat(8, 1fr);
+        grid-template-rows: repeat(10, 1fr);
         height: 548px;
       }
       .template-restaurant-red-row {
@@ -1851,50 +1859,65 @@
         color: #287a75;
         font-size: 16px;
       }
-      .template-restaurant-comment-row {
+      .template-restaurant-dislike-row {
         display: grid;
-        grid-template-columns: 70px minmax(0, 1fr) 42px;
-        gap: 9px;
+        grid-template-columns: 27px 58px minmax(0, 1fr) 52px;
+        gap: 7px;
         align-items: center;
         min-height: 0;
-        padding: 6px 0;
+        padding: 4px 0;
         border-bottom: 1px solid #e5e9e8;
       }
-      .template-restaurant-comment-image,
-      .template-restaurant-comment-placeholder {
-        width: 68px;
-        height: 52px;
+      .template-restaurant-dislike-rank {
+        color: #2a7773;
+        font-size: 13px;
+        font-weight: 900;
+        text-align: center;
+      }
+      .template-restaurant-dislike-rank.is-top { color: #e57c43; }
+      .template-restaurant-dislike-image,
+      .template-restaurant-dislike-placeholder {
+        width: 56px;
+        height: 43px;
         object-fit: cover;
         background: #f0f3f4;
         box-shadow: 0 3px 9px rgba(45, 61, 65, .13);
       }
-      .template-restaurant-comment-name {
+      .template-restaurant-dislike-name {
         overflow: hidden;
         color: #111;
-        font-size: 14px;
+        font-size: 13px;
         font-weight: 800;
         line-height: 1.2;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      .template-restaurant-comment-review {
+      .template-restaurant-dislike-review {
         overflow: hidden;
-        margin-top: 4px;
+        margin-top: 3px;
         color: #4c5e63;
-        font-size: 13px;
+        font-size: 10px;
         line-height: 1.2;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      .template-restaurant-comment-likes {
+      .template-restaurant-dislike-counts {
         color: #72858a;
-        font-size: 10px;
+        font-size: 9px;
+        line-height: 1.3;
         text-align: right;
+        white-space: nowrap;
       }
-      .template-restaurant-comment-likes strong {
+      .template-restaurant-dislike-counts strong {
         display: block;
         color: #3e6d70;
         font-size: 15px;
+      }
+      .template-restaurant-dislike-placeholder {
+        display: grid;
+        place-items: center;
+        color: #839196;
+        font-size: 9px;
       }
       .template-restaurant-empty {
         display: grid;
@@ -1904,7 +1927,7 @@
         font-size: 15px;
       }
       .template-restaurant-list > .template-restaurant-empty,
-      .template-restaurant-comment-list > .template-restaurant-empty {
+      .template-restaurant-dislike-list > .template-restaurant-empty {
         grid-row: 1 / -1;
       }
     `;
@@ -2016,16 +2039,18 @@
       </article>`;
   }
 
-  function templateRestaurantCommentRow(dish) {
-    const item = dish || { name: "", imageUrl: "", review: "", reviewLikes: 0 };
+  function templateRestaurantDislikeRow(dish, index) {
+    const item = dish || { name: "", imageUrl: "", review: "", reviewLikes: 0, votes: 0 };
+    const review = item.review ? `热评：${item.review}` : "暂无热门评论";
     return `
-      <article class="template-restaurant-comment-row">
-        ${templateImageMarkup(item, "template-restaurant-comment-image", "template-restaurant-comment-placeholder")}
+      <article class="template-restaurant-dislike-row">
+        <div class="template-restaurant-dislike-rank ${index < 3 ? "is-top" : ""}">${String(index + 1).padStart(2, "0")}</div>
+        ${templateImageMarkup(item, "template-restaurant-dislike-image", "template-restaurant-dislike-placeholder")}
         <div>
-          <div class="template-restaurant-comment-name">${escapeHtml(item.name || "未命名菜品")}</div>
-          <div class="template-restaurant-comment-review">${escapeHtml(item.review || "暂无评价")}</div>
+          <div class="template-restaurant-dislike-name">${escapeHtml(item.name || "未命名菜品")}</div>
+          <div class="template-restaurant-dislike-review">${escapeHtml(review)}</div>
         </div>
-        <div class="template-restaurant-comment-likes"><strong>${formatNumber(item.reviewLikes)}</strong>赞</div>
+        <div class="template-restaurant-dislike-counts"><strong>${formatNumber(item.votes)}</strong>不满意票<br>热评赞 ${formatNumber(item.reviewLikes)}</div>
       </article>`;
   }
 
@@ -2049,16 +2074,17 @@
     return `<span class="template-forum-tags">${tags.join("")}</span>`;
   }
 
-  function templateRestaurantPage(data, restaurant, dishes, comments, pageNumber) {
+  function templateRestaurantPage(data, restaurant, dishes, dislikes, pageNumber) {
     const displayName = reportRestaurantName(restaurant);
     const className = restaurant === "qilifang" ? "qilifang" : "hotbao";
     const rankingRows = dishes.slice(0, 10).map(templateRestaurantRedRow).join("");
-    const commentRows = comments.slice(0, 8).map(templateRestaurantCommentRow).join("");
+    const dislikeRows = dislikes.slice(0, 10).map(templateRestaurantDislikeRow).join("");
     const rankingLabel = data.monthly ? data.rankingPeriodLabel : "累计总榜";
+    const dislikeRankingLabel = data.monthly ? data.dislikeRankingPeriodLabel : "累计总踩榜";
     return `
       <section class="template-report-page">
-        ${templateHeader(`${displayName}  红榜与吐槽榜（${rankingLabel}）`, data)}
-        <div class="template-restaurant-title ${className}"><span>${displayName}</span><span>红榜 + 吐槽榜</span></div>
+        ${templateHeader(`${displayName}  红榜与踩榜（${rankingLabel}）`, data)}
+        <div class="template-restaurant-title ${className}"><span>${displayName}</span><span>红榜 + 踩榜</span></div>
         <div class="template-restaurant-board">
           <section class="template-restaurant-panel ${className}">
             <div class="template-restaurant-panel-heading"><strong>${displayName} 红榜</strong><span>${escapeHtml(rankingLabel)} · TOP 10</span></div>
@@ -2067,9 +2093,9 @@
             </div>
           </section>
           <section class="template-restaurant-panel comment-panel ${className}">
-            <div class="template-restaurant-panel-heading"><strong>${displayName} 吐槽榜</strong><span>高赞评价 TOP 8</span></div>
-            <div class="template-restaurant-comment-list">
-              ${commentRows || `<div class="template-restaurant-empty">暂无可展示的菜品评价</div>`}
+            <div class="template-restaurant-panel-heading"><strong>${displayName} 踩榜</strong><span>${escapeHtml(dislikeRankingLabel)} · TOP 10</span></div>
+            <div class="template-restaurant-dislike-list">
+              ${dislikeRows || `<div class="template-restaurant-empty">暂无带不满意票的菜品数据</div>`}
             </div>
           </section>
         </div>
@@ -2124,8 +2150,8 @@
 
     const pages = document.createElement("div");
     pages.innerHTML = [
-      templateRestaurantPage(data, "hotbao", data.hetebao || [], data.hotbaoComments || [], 1),
-      templateRestaurantPage(data, "qilifang", data.qilifang || [], data.qilifangComments || [], 2),
+      templateRestaurantPage(data, "hotbao", data.hetebao || [], data.hotbaoDislikes || [], 1),
+      templateRestaurantPage(data, "qilifang", data.qilifang || [], data.qilifangDislikes || [], 2),
       templateDiscussionPage(data)
     ].join("");
     root.appendChild(pages);
