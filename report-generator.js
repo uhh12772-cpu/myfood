@@ -147,6 +147,14 @@
     return parent === null || parent === undefined || parent === "";
   }
 
+  function discussionRowId(row) {
+    return String(firstValue(row, ["id", "comment_id", "post_id", "reply_id", "uuid"], ""));
+  }
+
+  function discussionParentId(row) {
+    return String(firstValue(row, ["parent_id", "parent_post_id", "parent_comment_id", "reply_to_id"], ""));
+  }
+
   function rowDate(row) {
     const raw = firstValue(row, ["created_at", "published_at", "inserted_at", "created_on", "date"], "");
     const date = raw ? new Date(raw) : null;
@@ -165,6 +173,44 @@
       if (seen.has(identity)) return false;
       seen.add(identity);
       return true;
+    });
+  }
+
+  function buildDiscussionThreads(rows, monthly, range) {
+    const comments = uniqueCommentRows(rows).filter((row) => discussionRowId(row));
+    const childrenByParent = new Map();
+    comments.forEach((row) => {
+      const parentId = discussionParentId(row);
+      if (!parentId) return;
+      const children = childrenByParent.get(parentId) || [];
+      children.push(row);
+      childrenByParent.set(parentId, children);
+    });
+    childrenByParent.forEach((children) => {
+      children.sort((a, b) => (rowDate(a)?.getTime() || 0) - (rowDate(b)?.getTime() || 0));
+    });
+
+    const roots = comments
+      .filter(isTopLevelPost)
+      .filter((row) => !monthly || inDateRange(row, range))
+      .sort((a, b) => commentLikeCount(b) - commentLikeCount(a) || (rowDate(b)?.getTime() || 0) - (rowDate(a)?.getTime() || 0))
+      .slice(0, 10);
+
+    return roots.map((root, threadIndex) => {
+      const visited = new Set([discussionRowId(root)]);
+      const replies = [];
+      const appendReplies = (parent, depth) => {
+        const children = childrenByParent.get(discussionRowId(parent)) || [];
+        children.forEach((child) => {
+          const id = discussionRowId(child);
+          if (!id || visited.has(id)) return;
+          visited.add(id);
+          replies.push({ row: child, depth });
+          appendReplies(child, depth + 1);
+        });
+      };
+      appendReplies(root, 1);
+      return { root, replies, replyCount: replies.length, threadIndex };
     });
   }
 
@@ -402,20 +448,9 @@
   function normalizedDiscussionText(value) {
     const text = normalizeText(value).replace(/\s+/g, " ");
     if (!text) return "";
-    const compact = text.replace(/\s+/g, "");
-    const rules = [
-      [/牛奶只有.*豆浆.*水|豆浆.*水/, "牛奶供应次数较少，豆浆口感偏稀。"],
-      [/所有菜.*糖|致死量.*糖|太甜/, "部分菜品甜度过高，建议减少糖量。"],
-      [/油太多|血脂|浸泡在油/, "部分菜品用油偏多，建议适当减油。"],
-      [/意面.*肉酱.*没有面/, "意面中面量不足，建议调整配比。"],
-      [/^一坨$/, "整体口感和卖相有待改善。"]
-    ];
-    const matched = rules.find(([pattern]) => pattern.test(compact));
-    if (matched) return matched[1];
     return text
       .replace(/脑残|垃圾|鸡吧|傻逼|卧槽|妈的/g, "表达较激烈")
-      .replace(/啊{3,}|哦{3,}/g, "")
-      .slice(0, 80);
+      .replace(/啊{3,}|哦{3,}/g, "");
   }
 
   function metricDescriptor(row) {
@@ -472,11 +507,45 @@
         : null;
       return {
         rows: Array.isArray(data.rankings) ? data.rankings : [],
-        range
+        range,
+        statistics: normalizeVoteStatistics(data.vote_statistics, data)
       };
     } catch {
       return null;
     }
+  }
+
+  function emptyVoterGroupStatistics() {
+    return { total: 0, g10: 0, g11: 0, g12: 0, anonymous: 0 };
+  }
+
+  function normalizeVoteStatistics(value, fallback = {}) {
+    const source = value && typeof value === "object" ? value : {};
+    const normalizeRestaurantStatistics = (restaurantKey, fallbackTotalKey) => {
+      const restaurant = source[restaurantKey] && typeof source[restaurantKey] === "object"
+        ? source[restaurantKey]
+        : {};
+      return {
+        available: Boolean(source[restaurantKey] && typeof source[restaurantKey] === "object"),
+        total: numberValue(firstValue(restaurant, ["total", "total_votes"], fallback[fallbackTotalKey] || 0)),
+        g10: numberValue(firstValue(restaurant, ["g10", "G10"], 0)),
+        g11: numberValue(firstValue(restaurant, ["g11", "G11"], 0)),
+        g12: numberValue(firstValue(restaurant, ["g12", "G12"], 0)),
+        anonymous: numberValue(firstValue(restaurant, ["anonymous", "anon"], 0))
+      };
+    };
+    return {
+      hotbao: normalizeRestaurantStatistics("hotbao", "hotbao_votes"),
+      qilifang: normalizeRestaurantStatistics("qilifang", "qilifang_votes")
+    };
+  }
+
+  function combinePeriodVoteStatistics(voteStatistics, dislikeStatistics) {
+    return {
+      available: Boolean(voteStatistics?.available && dislikeStatistics?.available),
+      vote: { ...emptyVoterGroupStatistics(), ...(voteStatistics || {}) },
+      dislike: { ...emptyVoterGroupStatistics(), ...(dislikeStatistics || {}) }
+    };
   }
 
   function rankingNameKey(value) {
@@ -1029,11 +1098,21 @@
       dislikeRecords
     );
 
-    const discussionPosts = uniqueCommentRows([...postResult.rows, ...replyResult.rows])
-      .filter(isTopLevelPost)
-      .filter((row) => !monthly || inDateRange(row, discussionRange))
-      .sort((a, b) => commentLikeCount(b) - commentLikeCount(a) || (rowDate(b)?.getTime() || 0) - (rowDate(a)?.getTime() || 0))
-      .slice(0, 10);
+    const discussionThreads = buildDiscussionThreads(
+      [...postResult.rows, ...replyResult.rows],
+      monthly,
+      discussionRange
+    );
+    const periodVoteStatistics = {
+      hotbao: combinePeriodVoteStatistics(
+        rankingResult?.statistics?.hotbao,
+        dislikeRankingResult?.statistics?.hotbao
+      ),
+      qilifang: combinePeriodVoteStatistics(
+        rankingResult?.statistics?.qilifang,
+        dislikeRankingResult?.statistics?.qilifang
+      )
+    };
 
     return {
       monthly,
@@ -1053,8 +1132,10 @@
       hotbaoDislikes,
       qilifangDislikes,
       dislikeRankingPeriodLabel: monthly ? `双周周期：${dislikeBiweeklyRange.label}` : "累计总踩榜",
+      voteStatisticsPeriodLabel: monthly ? biweeklyRange.label : "全部数据",
+      periodVoteStatistics,
       discussionPeriodLabel: monthly ? discussionRange.label : "全部意见",
-      discussionPosts
+      discussionThreads
     };
   }
 
@@ -1683,32 +1764,44 @@
         right: 16px;
         bottom: 28px;
         left: 17px;
-        padding: 18px 8px 8px;
+        padding: 14px 12px 8px;
         box-sizing: border-box;
         background: #edf4f2;
       }
       .template-forum-post {
-        min-height: 46px;
-        margin-bottom: 6px;
-        padding: 7px 14px 6px;
+        margin: 0 0 7px;
+        padding: 8px 14px 7px;
         box-sizing: border-box;
         border: 1px solid #dfe7e5;
+        border-left: 4px solid #9bc9c4;
         background: #fff;
         color: #142b43;
       }
+      .template-forum-post.is-root {
+        border-left-color: #f2a36d;
+        box-shadow: 0 3px 10px rgba(42, 74, 78, .08);
+      }
+      .template-forum-post.is-reply { background: #fbfdfc; }
       .template-forum-post:last-child { margin-bottom: 0; }
+      .template-forum-role {
+        margin-bottom: 3px;
+        color: #3b7772;
+        font-size: 10px;
+        font-weight: 800;
+        line-height: 1.2;
+      }
       .template-forum-content {
-        overflow: hidden;
         color: #142b43;
-        font-size: 15px;
+        font-size: 14px;
         line-height: 1.35;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
       }
       .template-forum-meta {
         display: flex;
         align-items: center;
         justify-content: flex-start;
+        flex-wrap: wrap;
         gap: 8px;
         margin-top: 5px;
         color: #728799;
@@ -1747,6 +1840,65 @@
         color: #2f454a;
         font-size: 27px;
         text-shadow: none;
+      }
+      .template-vote-summary {
+        position: absolute;
+        top: 43px;
+        right: 25px;
+        width: 710px;
+        min-height: 50px;
+        display: grid;
+        grid-template-columns: 126px 205px minmax(0, 1fr);
+        gap: 13px;
+        align-items: center;
+        padding: 6px 11px;
+        box-sizing: border-box;
+        border: 1px solid #dce8e5;
+        border-left: 4px solid #f2a36d;
+        background: #f8fbfa;
+        color: #4c6168;
+      }
+      .template-vote-summary.qilifang { border-left-color: #4bc2bb; }
+      .template-vote-summary-heading strong {
+        display: block;
+        color: #223d46;
+        font-size: 14px;
+        line-height: 1.2;
+      }
+      .template-vote-summary-heading span {
+        display: block;
+        margin-top: 3px;
+        color: #7a8d92;
+        font-size: 8px;
+        line-height: 1.15;
+      }
+      .template-vote-summary-totals {
+        display: flex;
+        gap: 14px;
+        font-size: 10px;
+        white-space: nowrap;
+      }
+      .template-vote-summary-totals strong {
+        display: block;
+        color: #236f6a;
+        font-size: 16px;
+        line-height: 1.15;
+      }
+      .template-vote-summary-groups {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 7px;
+        font-size: 9px;
+      }
+      .template-vote-summary-groups span {
+        color: #73878d;
+        white-space: nowrap;
+      }
+      .template-vote-summary-groups strong {
+        display: block;
+        margin-top: 2px;
+        color: #2f5159;
+        font-size: 11px;
       }
       .template-restaurant-board {
         position: absolute;
@@ -2074,6 +2226,20 @@
     return `<span class="template-forum-tags">${tags.join("")}</span>`;
   }
 
+  function templateVoteSummary(data, restaurant, className) {
+    const statistics = data.periodVoteStatistics?.[restaurant] || {};
+    const vote = { ...emptyVoterGroupStatistics(), ...(statistics.vote || {}) };
+    const dislike = { ...emptyVoterGroupStatistics(), ...(statistics.dislike || {}) };
+    const groupDataAvailable = Boolean(statistics.available);
+    const groupItem = (label, key) => `<span>${label}<strong>${groupDataAvailable ? `${formatNumber(vote[key])} / ${formatNumber(dislike[key])}` : "-- / --"}</strong></span>`;
+    return `
+      <div class="template-vote-summary ${className}">
+        <div class="template-vote-summary-heading"><strong>投票统计</strong><span>${groupDataAvailable ? `${escapeHtml(data.voteStatisticsPeriodLabel)} · 好吃 / 不满意` : "需先执行统计SQL"}</span></div>
+        <div class="template-vote-summary-totals"><span><strong>${formatNumber(vote.total)}</strong>好吃票</span><span><strong>${formatNumber(dislike.total)}</strong>不满意票</span></div>
+        <div class="template-vote-summary-groups">${groupItem("G10", "g10")}${groupItem("G11", "g11")}${groupItem("G12", "g12")}${groupItem("匿名", "anonymous")}</div>
+      </div>`;
+  }
+
   function templateRestaurantPage(data, restaurant, dishes, dislikes, pageNumber) {
     const displayName = reportRestaurantName(restaurant);
     const className = restaurant === "qilifang" ? "qilifang" : "hotbao";
@@ -2085,6 +2251,7 @@
       <section class="template-report-page">
         ${templateHeader(`${displayName}  红榜与踩榜（${rankingLabel}）`, data)}
         <div class="template-restaurant-title ${className}"><span>${displayName}</span><span>红榜 + 踩榜</span></div>
+        ${templateVoteSummary(data, restaurant, className)}
         <div class="template-restaurant-board">
           <section class="template-restaurant-panel ${className}">
             <div class="template-restaurant-panel-heading"><strong>${displayName} 红榜</strong><span>${escapeHtml(rankingLabel)} · TOP 10</span></div>
@@ -2115,30 +2282,89 @@
       </section>`;
   }
 
-  function templateDiscussionPost(row) {
+  function discussionTextWeight(value) {
+    return Array.from(value).reduce((total, character) => total + (/^[\x00-\xff]$/.test(character) ? .55 : 1), 0);
+  }
+
+  function discussionEntryHeight(entry) {
+    const content = normalizedDiscussionText(commentText(entry.row)) || "暂无内容";
+    const lineCapacity = Math.max(46, 72 - Math.min(entry.depth, 4) * 5);
+    const lines = Math.max(1, Math.ceil(discussionTextWeight(content) / lineCapacity));
+    return 54 + lines * 20;
+  }
+
+  function paginateDiscussionThreads(threads) {
+    if (!threads.length) return [{ entries: [] }];
+    const heightLimit = 588;
+    const pages = [];
+    let page = { entries: [], height: 0 };
+    const finishPage = () => {
+      if (page.entries.length) pages.push(page);
+      page = { entries: [], height: 0 };
+    };
+
+    threads.forEach((thread) => {
+      const entries = [
+        { row: thread.root, depth: 0, isRoot: true, replyCount: thread.replyCount, threadIndex: thread.threadIndex },
+        ...thread.replies.map((reply) => ({
+          ...reply,
+          isRoot: false,
+          replyCount: 0,
+          threadIndex: thread.threadIndex
+        }))
+      ];
+      const rootAndFirstReplyHeight = entries.slice(0, 2).reduce((sum, entry) => sum + discussionEntryHeight(entry), 0);
+      if (page.entries.length && page.height + rootAndFirstReplyHeight > heightLimit) finishPage();
+
+      entries.forEach((entry) => {
+        const gap = entry.isRoot && page.entries.length ? 8 : 0;
+        const height = discussionEntryHeight(entry) + gap;
+        if (page.entries.length && page.height + height > heightLimit) finishPage();
+        page.entries.push(entry);
+        page.height += height;
+      });
+    });
+    finishPage();
+    return pages;
+  }
+
+  function templateDiscussionEntry(entry) {
+    const row = entry.row;
     const content = normalizedDiscussionText(commentText(row)) || "暂无内容";
     const date = rowDate(row);
     const published = date ? formatPublishedAt(date) : "";
     const likes = commentLikeCount(row);
+    const role = entry.isRoot
+      ? `帖子 ${entry.threadIndex + 1}`
+      : `帖子 ${entry.threadIndex + 1} · ${entry.depth > 1 ? `${entry.depth}级` : ""}回复`;
+    const actions = entry.isRoot
+      ? `赞同 ${formatNumber(likes)}　回复 ${formatNumber(entry.replyCount)}`
+      : `赞同 ${formatNumber(likes)}`;
     return `
-      <article class="template-forum-post">
+      <article class="template-forum-post ${entry.isRoot ? "is-root" : "is-reply"}" style="margin-left:${Math.min(entry.depth, 4) * 24}px">
+        <div class="template-forum-role">${escapeHtml(role)}</div>
         <div class="template-forum-content">${escapeHtml(content)}</div>
-        <div class="template-forum-meta"><span>${escapeHtml(published)}</span>${templateDiscussionTags(row)}<span class="template-forum-actions">赞同 ${formatNumber(likes)}　回复</span></div>
+        <div class="template-forum-meta"><span>${escapeHtml(published)}</span>${templateDiscussionTags(row)}<span class="template-forum-actions">${escapeHtml(actions)}</span></div>
       </article>`;
   }
 
-  function templateDiscussionPage(data) {
-    const posts = data.discussionPosts?.slice(0, 10) || [];
-    const title = data.monthly ? `食堂意见交流 · ${data.discussionPeriodLabel}` : "食堂意见交流";
+  function templateDiscussionPage(data, page, pageIndex, pageCount) {
+    const baseTitle = data.monthly ? `食堂意见交流 · ${data.discussionPeriodLabel}` : "食堂意见交流";
+    const title = pageCount > 1 ? `${baseTitle}（${pageIndex + 1}/${pageCount}）` : baseTitle;
     const emptyText = data.monthly ? `${data.discussionPeriodLabel}暂无意见交流内容` : "暂无意见交流内容";
     return `
       <section class="template-report-page">
         ${templateHeader(title, data)}
         <div class="template-forum-board">
-          ${posts.length ? posts.map(templateDiscussionPost).join("") : `<div class="template-empty">${escapeHtml(emptyText)}</div>`}
+          ${page.entries.length ? page.entries.map(templateDiscussionEntry).join("") : `<div class="template-empty">${escapeHtml(emptyText)}</div>`}
         </div>
         ${templateFooter(data)}
       </section>`;
+  }
+
+  function templateDiscussionPages(data) {
+    const pages = paginateDiscussionThreads(data.discussionThreads || []);
+    return pages.map((page, index) => templateDiscussionPage(data, page, index, pages.length));
   }
 
   function buildTemplateReportDom(data) {
@@ -2152,7 +2378,7 @@
     pages.innerHTML = [
       templateRestaurantPage(data, "hotbao", data.hetebao || [], data.hotbaoDislikes || [], 1),
       templateRestaurantPage(data, "qilifang", data.qilifang || [], data.qilifangDislikes || [], 2),
-      templateDiscussionPage(data)
+      ...templateDiscussionPages(data)
     ].join("");
     root.appendChild(pages);
     document.body.appendChild(root);
