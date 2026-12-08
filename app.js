@@ -523,6 +523,9 @@ function friendlyError(error) {
   if (/\b110100\b|\b110110\b/.test(message)) {
     return "Cloudflare Turnstile Site Key 无效，请检查 security-config.js。";
   }
+  if (/\b(?:300|600)\d{3}\b/.test(message)) {
+    return "Cloudflare 安全挑战暂时失败，请稍等后重试，并避免连续触发验证。";
+  }
   if (/private_(get_vote_status|rate_dish|add_dish_comment|like_dish_comment|add_discussion_comment|like_discussion_comment)|安全服务请求失败 \(404\)/i.test(message)) {
     return "投票安全数据库函数尚未部署，请先执行 new/supabase-secure-actions.sql。";
   }
@@ -646,6 +649,7 @@ function finishSecurityCheck(error, token = "", action = "") {
   if (!pending) return;
   if (action && pending.action !== action) return;
   pendingSecurityCheck = null;
+  if (pending.timeoutId) window.clearTimeout(pending.timeoutId);
   securityCheckModal.classList.add("hidden");
   if (error) pending.reject(error);
   else pending.resolve(token);
@@ -666,7 +670,15 @@ async function requestTurnstileToken(action = "canteen_access") {
     resolveToken = resolve;
     rejectToken = reject;
   });
-  pendingSecurityCheck = { action, promise, resolve: resolveToken, reject: rejectToken };
+  pendingSecurityCheck = {
+    action,
+    promise,
+    resolve: resolveToken,
+    reject: rejectToken,
+    timeoutId: window.setTimeout(() => {
+      finishSecurityCheck(new Error("human verification timed out"), "", action);
+    }, 45000)
+  };
   securityCheckMessage.textContent = "正在加载安全验证...";
   securityCheckModal.classList.remove("hidden");
 
@@ -688,12 +700,21 @@ async function requestTurnstileToken(action = "canteen_access") {
         sitekey: CONFIG.turnstileSiteKey,
         action,
         theme: "auto",
+        retry: "auto",
+        "retry-interval": 3000,
         callback: (token) => finishSecurityCheck(null, token, action),
-        "error-callback": (errorCode) => finishSecurityCheck(
-          new Error(`human verification failed${errorCode ? ` (${errorCode})` : ""}`),
-          "",
-          action
-        ),
+        "error-callback": (errorCode) => {
+          const code = String(errorCode || "");
+          if (/^(110600|110620|200500|3\d{5}|6\d{5})$/.test(code)) {
+            securityCheckMessage.textContent = "安全验证暂时失败，正在自动重试...";
+            return;
+          }
+          finishSecurityCheck(
+            new Error(`human verification failed${code ? ` (${code})` : ""}`),
+            "",
+            action
+          );
+        },
         "expired-callback": () => finishSecurityCheck(
           new Error("human verification expired"),
           "",
@@ -1211,13 +1232,11 @@ function setVoteRestaurant(restaurantKey) {
 }
 
 async function voteDish(id, voteType = "vote") {
-  const turnstileToken = await requestTurnstileToken("canteen_vote");
   const rows = await secureActionFetch("rate_dish", {
     dishId: id,
     voterGroup: getVoterGroup() || "anonymous",
-    voteType,
-    turnstileToken
-  }, { requireSession: false });
+    voteType
+  });
   const row = Array.isArray(rows) ? rows[0] : rows;
   if (!row) throw new Error("投票失败，请重试。");
   const dish = allDishes.find((item) => item.id === row.id);
