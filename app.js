@@ -103,8 +103,7 @@ let rankingMode = "biweekly";
 let rankingLoadRunId = 0;
 let dislikeRankingMode = "biweekly";
 let dislikeRankingLoadRunId = 0;
-let turnstileWidgetId = null;
-let turnstileWidgetAction = "";
+const turnstileWidgets = new Map();
 let pendingSecurityCheck = null;
 
 const restaurants = [
@@ -518,6 +517,12 @@ function friendlyError(error) {
   if (/secure action service is not configured|Turnstile Site Key/i.test(message)) {
     return "投票安全服务尚未配置，请先部署 canteen-actions Edge Function 并配置 Turnstile。";
   }
+  if (/\b110200\b/.test(message)) {
+    return "当前访问域名未加入 Cloudflare Turnstile，请检查 Widget 的 Hostname 设置。";
+  }
+  if (/\b110100\b|\b110110\b/.test(message)) {
+    return "Cloudflare Turnstile Site Key 无效，请检查 security-config.js。";
+  }
   if (/private_(get_vote_status|rate_dish|add_dish_comment|like_dish_comment|add_discussion_comment|like_discussion_comment)|安全服务请求失败 \(404\)/i.test(message)) {
     return "投票安全数据库函数尚未部署，请先执行 new/supabase-secure-actions.sql。";
   }
@@ -636,9 +641,10 @@ function waitForTurnstileApi(timeoutMs = 12000) {
   });
 }
 
-function finishSecurityCheck(error, token = "") {
+function finishSecurityCheck(error, token = "", action = "") {
   const pending = pendingSecurityCheck;
   if (!pending) return;
+  if (action && pending.action !== action) return;
   pendingSecurityCheck = null;
   securityCheckModal.classList.add("hidden");
   if (error) pending.reject(error);
@@ -649,7 +655,10 @@ async function requestTurnstileToken(action = "canteen_access") {
   if (!CONFIG.turnstileSiteKey) {
     throw new Error("Turnstile Site Key is not configured");
   }
-  if (pendingSecurityCheck) return pendingSecurityCheck.promise;
+  if (pendingSecurityCheck) {
+    if (pendingSecurityCheck.action === action) return pendingSecurityCheck.promise;
+    throw new Error("security verification is already in progress");
+  }
 
   let resolveToken;
   let rejectToken;
@@ -657,33 +666,52 @@ async function requestTurnstileToken(action = "canteen_access") {
     resolveToken = resolve;
     rejectToken = reject;
   });
-  pendingSecurityCheck = { promise, resolve: resolveToken, reject: rejectToken };
+  pendingSecurityCheck = { action, promise, resolve: resolveToken, reject: rejectToken };
   securityCheckMessage.textContent = "正在加载安全验证...";
   securityCheckModal.classList.remove("hidden");
 
   try {
     const turnstile = await waitForTurnstileApi();
-    const options = {
-      sitekey: CONFIG.turnstileSiteKey,
-      action,
-      theme: "auto",
-      callback: (token) => finishSecurityCheck(null, token),
-      "error-callback": () => finishSecurityCheck(new Error("human verification failed")),
-      "expired-callback": () => finishSecurityCheck(new Error("human verification expired"))
-    };
     securityCheckMessage.textContent = "请完成验证后继续。";
-    if (turnstileWidgetId !== null && turnstileWidgetAction !== action) {
-      turnstile.remove(turnstileWidgetId);
-      turnstileWidgetId = null;
+
+    for (const widget of turnstileWidgets.values()) {
+      widget.container.hidden = widget.action !== action;
     }
-    if (turnstileWidgetId === null) {
-      turnstileWidgetId = turnstile.render(turnstileContainer, options);
-      turnstileWidgetAction = action;
+
+    let widget = turnstileWidgets.get(action);
+    if (!widget) {
+      const container = document.createElement("div");
+      container.className = "turnstile-action-widget";
+      container.dataset.turnstileAction = action;
+      turnstileContainer.appendChild(container);
+      const options = {
+        sitekey: CONFIG.turnstileSiteKey,
+        action,
+        theme: "auto",
+        callback: (token) => finishSecurityCheck(null, token, action),
+        "error-callback": (errorCode) => finishSecurityCheck(
+          new Error(`human verification failed${errorCode ? ` (${errorCode})` : ""}`),
+          "",
+          action
+        ),
+        "expired-callback": () => finishSecurityCheck(
+          new Error("human verification expired"),
+          "",
+          action
+        )
+      };
+      widget = {
+        action,
+        container,
+        id: turnstile.render(container, options)
+      };
+      turnstileWidgets.set(action, widget);
     } else {
-      turnstile.reset(turnstileWidgetId);
+      widget.container.hidden = false;
+      turnstile.reset(widget.id);
     }
   } catch (error) {
-    finishSecurityCheck(error);
+    finishSecurityCheck(error, "", action);
   }
   return promise;
 }
@@ -2811,8 +2839,11 @@ function bindEvents() {
       setAdmin(true, password);
       adminModal.classList.add("hidden");
       showView("admin");
-    } catch {
-      adminLoginMessage.textContent = "账号或密码不正确。";
+    } catch (error) {
+      const message = String(error?.message || "");
+      adminLoginMessage.textContent = /human verification|security verification|Turnstile|Failed to fetch|secure action service|\b110\d{3}\b/i.test(message)
+        ? friendlyError(error)
+        : "账号或密码不正确。";
     } finally {
       button.disabled = false;
     }
